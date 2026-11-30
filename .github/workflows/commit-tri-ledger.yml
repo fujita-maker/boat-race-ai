@@ -9,6 +9,12 @@ name: commit-tri-ledger
 #   開催時間帯に10分おきに書き込むため、23:30に保存したuv入り台帳が翌日必ず
 #   上書きされて消えていた。ファイル名を分離して衝突を解消する。
 #   final-judge.yml 側(uv列なし)は data/tri_hit_ledger.csv のまま変更しない。
+#
+# v240(2026-11-30): 1ファイルが103.7MBになり、GitHubの100MB上限でpushが拒否され
+#   11/25 08:30 以降の保存が止まっていた。保存先を月ごとのファイル
+#   data/tri_render_ledger/YYYYMM.csv に変更（90MB超の月は _1/_2 に分割）。
+#   旧 data/tri_render_ledger.csv は 11/25 時点のまま残し、もう更新しない。
+#   中身はRenderの台帳の行をそのまま月で振り分けるだけ（行は書き換えない）。
 
 on:
   schedule:
@@ -38,24 +44,24 @@ jobs:
           curl -s --max-time 90 "https://boat-race-ai-cxwk.onrender.com/api/tri/settle_status" > /dev/null || true
           if curl -sSf --max-time 600 --retry 3 --retry-delay 30 --retry-all-errors \
                "https://boat-race-ai-cxwk.onrender.com/api/tri/ledger.csv" \
-               -o data/tri_render_ledger.csv.new; then
+               -o /tmp/tri_render_ledger.csv.new; then
             # ヘッダ行以外に最低1行あるときだけ差し替え（空応答で上書きしない）
-            lines=$(wc -l < data/tri_render_ledger.csv.new)
+            lines=$(wc -l < /tmp/tri_render_ledger.csv.new)
             if [ "$lines" -lt 2 ]; then
               echo "empty ledger returned ($lines lines) - skip replace"
-              rm -f data/tri_render_ledger.csv.new
-            elif ! head -1 data/tri_render_ledger.csv.new | grep -q "uv_json"; then
+            elif ! head -1 /tmp/tri_render_ledger.csv.new | grep -q "uv_json"; then
               # uv_json列が無い応答は別モデルの台帳＝保存する意味がないので弾く
               echo "header has no uv_json - wrong ledger format, skip replace"
-              head -1 data/tri_render_ledger.csv.new
-              rm -f data/tri_render_ledger.csv.new
+              head -1 /tmp/tri_render_ledger.csv.new
             else
-              mv data/tri_render_ledger.csv.new data/tri_render_ledger.csv
+              # v240: 月ごとに分けて保存（100MB上限対策）
+              python3 tools/split_ledger.py /tmp/tri_render_ledger.csv.new data/tri_render_ledger
               echo "updated: $((lines - 1)) rows"
             fi
+            rm -f /tmp/tri_render_ledger.csv.new
           else
             echo "fetch failed (Render sleeping or error) - keep existing file"
-            rm -f data/tri_render_ledger.csv.new
+            rm -f /tmp/tri_render_ledger.csv.new
             # v171: 失敗を「成功」で終わらせない。赤くしてGitHubからメールが来るようにする
             exit 1
           fi
@@ -64,10 +70,10 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/tri_render_ledger.csv
+          git add data/tri_render_ledger/
           if git diff --staged --quiet; then
             echo "no change - nothing to commit"
           else
-            git commit -m "chore: update tri_render_ledger.csv (auto)"
+            git commit -m "chore: update tri_render_ledger/ (auto)"
             git push
           fi

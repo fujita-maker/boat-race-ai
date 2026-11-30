@@ -30,6 +30,7 @@ app = FastAPI(title="Boatrace Myoumi API")
 #   A案: v179 の EV1.0以上・15倍以上 の下限を外す（EV2.5未満・150倍以下・1着(裏)/2着(逆)除外は残す）。的中R 14.5%→32.0%。
 #   E案: 実際に買う6点のうち 150倍以上の点を買わない（判定は変えない）。回収 79.1%→97.0%・的中は減らない。
 # v187(2026-10-22 藤田「結果の最終オッズも出してほしい」): 波乱の目・拡張版／希少の表の結果欄に、確定した当たり目の最終オッズ（3連単・2連単・単勝）を表示。払戻÷100の確定値。
+# v240(2026-11-30 藤田「進めて」): ①台帳の保存を月ごとのファイルに（100MB上限でpushが止まっていた・ワークフロー側）②Q案（展開読み・検証中）を入れ直し（重み data/q_model.json）③R案（混戦×イン展示上位・検証中）を追加。どちらもお金には数えない・通知なし。
 # v239(2026-11-30 藤田「今の３点M案もそのまま残して　新しいM案を実際の買い目で出して」): 新M案＝M案3点版のうち展示で1号艇3位以下だけ・1点2,000円×3点（実弾・通知あり）。M案3点版はそのまま。
 # v186(2026-10-19 藤田「本日の各案の一覧にM案も載せて」): ⑤詳細の「本日の各案の一覧」にM案3点版（実弾）とM案★★・★（記録のみ）の当日表を追加。
 # v185(2026-10-18 藤田「唐津12Rのように予想しやすい・当てやすいモデルも作成して」→「1-2じゃなくてもいい。当てやすいレースを予想して的中率を上げたい」):
@@ -3914,6 +3915,327 @@ def _iw_from_ib(ib, odds_map):
         return {}
 
 
+
+# ============ v240(2026-11-30 藤田「最低オッズが高く荒れるレースを絞って当てる予想案を作成したい」→「進めて」) ============
+#   R案（混戦×イン展示上位・検証中＝お金には数えない・通知なし）
+#   決まり: 判定時に展示進入で1コースに入った艇（インの艇）が展示タイム1〜2位なら「候補」。
+#           決定（締切約4〜6分前・O案/P案と同じ窓）の3連単オッズで、一番人気の倍率（最低オッズ）が15倍以上なら買い。
+#           買い目＝インの艇が頭の3連単のうち20倍以上の目を、人気の高い順に3点・1点1,000円。
+#   根拠（oddsts 締切約5分前の板 9/23〜11/29・公式払戻 9,959R）: 391R・的中49・回収101%・上位3本除く81%
+#     （9月111／10月94／11月106）。当たりの配当は中央23倍・最大45倍（中穴）。
+#     450通りの形から選んだので本当の力はもっと低いとみる。最低オッズで絞るだけ（人気帯・オッズ帯の全買い）は54〜87%。
+#     → claude/boat-race-saitei-odds-kouhyo-1130.md。100R以上・上位3本除く90%超になるまで実弾にしない。
+#   戻すときは _R_EVAL = False。
+_R_EVAL = True
+_R_UNIT = 1000
+_R_MIN_ODDS = 15.0
+_R_EX_MAX = 2
+_R_CUT = 20.0
+_R_N = 3
+_R_COLOR = "#00838f"
+_R_FULL = "R案（混戦×イン展示上位・検証中）"
+
+
+def _boat_ex_rank(rc, boat):
+    """v240: 展示タイムでの boat 号艇の順位（1＝最速・同タイムは速い艇の数＋1）。そろっていなければ None。"""
+    try:
+        P = ((rc or {}).get("preview") or {}).get("racers") or {}
+        ex = {}
+        for k in "123456":
+            e = (P.get(k) or P.get(int(k)) or {}).get("exhibition_time")
+            if not (isinstance(e, (int, float)) and 6.0 < e < 7.5):
+                return None
+            ex[int(k)] = float(e)
+        b = int(boat)
+        return 1 + sum(1 for k, e in ex.items() if k != b and e < ex[b])
+    except Exception:
+        return None
+
+
+def _r_in_boat(lane):
+    try:
+        if not lane or not lane.get("known"):
+            return None
+        a = str(lane.get("text") or "").split("-")
+        return int(a[0]) if len(a) == 6 else None
+    except Exception:
+        return None
+
+
+def _r_start(lane, rc=None):
+    """判定時に呼ぶ。インの艇が分かれば「候補」（展示順位がまだなら決定時に取り直す）。"""
+    try:
+        ib = _r_in_boat(lane)
+        if not ib:
+            return {}
+        rv = {"status": "候補", "inb": ib, "lane": str(lane.get("text"))}
+        rk = _boat_ex_rank(rc, ib) if rc is not None else None
+        if rk is not None:
+            rv["exr"] = rk
+            if rk > _R_EX_MAX:
+                rv.update(status="見送り", reason="インの%d号艇が展示%d位（%d位以内のときだけ）" % (ib, rk, _R_EX_MAX))
+        return rv
+    except Exception:
+        return {}
+
+
+def _r_decide(rv, odds_now, now_s):
+    """締切約4〜6分前に呼ぶ。最低オッズ15倍以上なら、イン頭・20倍以上の目を人気順に3点。"""
+    rv = dict(rv)
+    rv["t1"] = now_s
+    ib = rv.get("inb")
+    if rv.get("exr") is None:
+        rv.update(status="見送り", reason="展示タイムがそろわなかった")
+        return rv
+    if int(rv["exr"]) > _R_EX_MAX:
+        rv.update(status="見送り", reason="インの%s号艇が展示%d位（%d位以内のときだけ）" % (ib, int(rv["exr"]), _R_EX_MAX))
+        return rv
+    om = {c: _fnum(v) for c, v in (odds_now or {}).items() if _fnum(v)}
+    if len(om) < 100:
+        rv.update(status="見送り", reason="締切前のオッズが取れなかった")
+        return rv
+    mn = min(om.values())
+    rv["min_odds"] = mn
+    if mn < _R_MIN_ODDS:
+        rv.update(status="見送り", reason="一番人気が%.1f倍（%g倍以上の混戦のときだけ）" % (mn, _R_MIN_ODDS))
+        return rv
+    cs = sorted((c for c in om if c.split("-")[0] == str(ib) and om[c] >= _R_CUT), key=lambda c: om[c])[:_R_N]
+    if not cs:
+        rv.update(status="見送り", reason="インの%s号艇が頭で%g倍以上の目が無い" % (ib, _R_CUT))
+        return rv
+    picks = [{"combo": c, "odds": om[c], "stake": _R_UNIT} for c in cs]
+    rv.update(status="買い", picks=picks,
+              reason="混戦（一番人気%.1f倍）×インの%s号艇が展示%d位 → %s頭・%g倍以上の人気順%d点"
+                     % (mn, ib, int(rv["exr"]), ib, _R_CUT, len(picks)))
+    return rv
+
+
+def _r_line(uv):
+    """カード内のR案（検証中）の1行。買い／見送り／判定待ちを言葉で出す。金額には数えない。"""
+    if not _R_EVAL:
+        return ""
+    rv = (uv or {}).get("rplan") or {}
+    stt = rv.get("status")
+    lab = '<b style="color:%s">%s</b>' % (_R_COLOR, _R_FULL)
+    dv = '<div class="tsub" style="margin-top:2px">'
+    if not stt:
+        return '%s%s 判定待ち<span style="color:#8a97a5">（展示進入がまだ）</span></div>' % (dv, lab)
+    if stt == "候補":
+        ex = ("展示%d位" % int(rv["exr"])) if rv.get("exr") is not None else "展示待ち"
+        return ('%s%s <b>→ 締切約5分前に決定</b><span style="color:#8a97a5">（インの%s号艇・%s／一番人気%g倍以上なら買い）</span></div>'
+                % (dv, lab, rv.get("inb"), ex, _R_MIN_ODDS))
+    if stt == "見送り":
+        return '%s%s <b style="color:#8a97a5">→ 見送り</b><span style="color:#8a97a5">（%s）</span></div>' % (dv, lab, _html_mod.escape(str(rv.get("reason") or "")))
+    pk = rv.get("picks") or []
+    res = ""
+    if str(rv.get("hit", "")) != "":
+        res = (' <b style="color:#3f6b1f">的中 %s円</b>' % f"{int(_fnum(rv.get('ret'))):,}") if str(rv.get("hit")) == "1" else ' <span style="color:#b0321e">不的中</span>'
+    return ('%s%s <b style="color:%s">→ 買い（検証中・金額に数えない）</b> %s <span style="color:#8a97a5">（%s・%d点×%s円）</span>%s</div>'
+            % (dv, lab, _R_COLOR, _j_fmt(pk), _html_mod.escape(str(rv.get("reason") or "")), len(pk), f"{_R_UNIT:,}", res))
+
+
+
+# ============ v240(2026-11-30 藤田「進めて」) Q案（展開読み・検証中）を入れ直し ============
+#   11/20 の v231 Q案は main に入らないまま（v234 以降は v230b をもとに作り直したため）で、前向きの記録は0件だった。
+#   重み data/q_model.json も残っていなかったので、同じ作り方で学び直した（2025/1/1〜2026/11/29 の公式データ）。
+#   展開 = 1着艇の展示進入コース × 決まり手（1コース: 逃げ／他、2〜6コース: 差し／まくり／まくり差し／他 の22通り）。
+#   P(a-b-c) = Σ P(展開) × P(2着|展開) × P(3着|展開, 2着)。
+#     展開: 多項ロジット（その展開の1着艇の 全国・当地勝率／モーター／展示タイム／平均ST／展示ST／級／内の艇との展示ST差 ＋ 風・波・進入崩れ）
+#     2着: 決まり手×1着艇のコース×自コース＋強さ。3着: 同じ＋2着艇のコース×自コース＋強さ。
+#   買い（検証中・お金に数えない）: 1号艇以外が1着になる1つの展開が30%以上 → その艇を頭に、AI確率の高い順に3点・1点1,000円（v231 と同じ決まり）。
+#   判定時に展示がまだなら「候補」にして、決定窓（締切約4〜6分前）で取り直す。
+#   検証・重み: claude/boat-race-v240-qr-kensho.md。戻すときは _Q_EVAL = False。
+_Q_EVAL = True
+_Q_UNIT = 1000
+_Q_TH = 0.30
+_Q_N = 3
+_Q_COLOR = "#6a1b9a"
+_Q_FULL = "Q案（展開読み・検証中）"
+_Q_TNAME = {0: "逃げ", 1: "差し", 2: "まくり", 3: "まくり差し", 4: "抜き他"}
+_Q_MODEL = None
+
+
+def _q_model():
+    global _Q_MODEL
+    if _Q_MODEL is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "q_model.json"), encoding="utf-8") as f:
+                _Q_MODEL = json.load(f)
+        except Exception as e:
+            print("[Q案] 重みが読めない", e, flush=True)
+            _Q_MODEL = {}
+    return _Q_MODEL
+_Q_TECHS = ["逃げ", "差し", "まくり", "まくり差し", "他"]
+# 展開 = (1着艇の進入コース, 決まり手)。1コースは 逃げ/他、2〜6コースは 差し/まくり/まくり差し/他
+_Q_SCEN = [(1, 0), (1, 4)] + [(c, t) for c in range(2, 7) for t in (1, 2, 3, 4)]
+
+
+
+
+def _q_tech_idx(name):
+    name = str(name or "")
+    for i, t in enumerate(_Q_TECHS[:4]):
+        if name == t:
+            return i
+    return 4
+
+
+def _q_z(vals):
+    m = sum(vals) / len(vals)
+    sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)) or 1.0
+    return [(v - m) / sd for v in vals]
+
+
+def _q_feats(rc, jcd=None):
+    """rc（openapi の1レース）→ dict か None。展示・進入がそろっていなければ None。"""
+    R = rc.get("racers") or {}
+    P = ((rc.get("preview") or {}).get("racers")) or {}
+    try:
+        boats = []
+        for b in range(1, 7):
+            r = R.get(str(b)) or R.get(b) or {}
+            p = P.get(str(b)) or P.get(b) or {}
+            ex = p.get("exhibition_time"); c = p.get("course_number"); es = p.get("start_timing")
+            if not (isinstance(ex, (int, float)) and 6.0 < ex < 7.5) or not c:
+                return None
+            boats.append(dict(b=b, c=int(c), nat=float(r.get("national_win_rate") or 0), loc=float(r.get("local_win_rate") or 0),
+                              mot=float(r.get("motor_top_2_percent") or 0), st=float(r.get("average_start_timing") or 0.17),
+                              ex=float(ex), es=float(es) if isinstance(es, (int, float)) else 0.17,
+                              a1=1.0 if str(r.get("rank_number_source")) == "A1" else 0.0,
+                              b2=1.0 if str(r.get("rank_number_source")) == "B2" else 0.0))
+        if sorted(x["c"] for x in boats) != [1, 2, 3, 4, 5, 6]:
+            return None
+    except Exception:
+        return None
+    zn = _q_z([x["nat"] for x in boats]); zl = _q_z([x["loc"] for x in boats]); zm = _q_z([x["mot"] for x in boats])
+    zx = _q_z([-x["ex"] for x in boats]); zs = _q_z([-x["st"] for x in boats]); ze = _q_z([-x["es"] for x in boats])
+    bycourse = {x["c"]: i for i, x in enumerate(boats)}
+    F = []
+    for i, x in enumerate(boats):
+        # 内側の艇との展示STの差（正＝自分のほうが早い）
+        ci = x["c"]
+        dst = 0.0
+        if ci > 1:
+            j = bycourse[ci - 1]
+            dst = max(-0.3, min(0.3, boats[j]["es"] - x["es"])) * 10
+        F.append([zn[i], zl[i], zm[i], zx[i], zs[i], ze[i], x["a1"] - x["b2"], dst])
+    wind = 0.0; wave = 0.0
+    pv = rc.get("preview") or {}
+    try:
+        wind = float(pv.get("wind_speed") or 0); wave = float(pv.get("wave_height") or 0)
+    except Exception:
+        pass
+    nmove = sum(1 for x in boats if x["c"] != x["b"])
+    try:
+        jj = int(jcd if jcd is not None else rc.get("stadium_number"))
+    except Exception:
+        jj = 0
+    return {"jcd": jj, "F": F, "course": [x["c"] for x in boats], "bycourse": bycourse,
+            "race": [min(wind, 10) / 5.0, min(wave, 15) / 5.0, 1.0 if nmove else 0.0]}
+
+
+
+def _q_probs(m, x):
+    """m=重み, x=race_feats(rc) → (combo→確率, 展開→確率)。"""
+    NBF = m["nbf"]; SCEN = [tuple(s) for s in m["scen"]]; NS = len(SCEN)
+    s1 = m["s1"]; a = s1[:NS]; b = [s1[NS + i * NBF: NS + (i + 1) * NBF] for i in range(5)]
+    o = NS + 5 * NBF
+    g = [s1[o + i * 3: o + (i + 1) * 3] for i in range(NS)]
+    o += NS * 3
+    e = [s1[o + i * NBF: o + (i + 1) * NBF] for i in range(5)]
+    o += 5 * NBF
+    ven = s1[o: o + 25]
+    F = x["F"]; course = x["course"]; byc = x["bycourse"]; RF = x["race"]
+    dot = lambda u, v: sum(p * q for p, q in zip(u, v))
+    sc = []
+    for s, (c, t) in enumerate(SCEN):
+        v = a[s] + dot(F[byc[c]], b[t]) + dot(RF, g[s])
+        if c > 1:
+            v += dot(F[byc[1]], e[t])
+        if s == 0:
+            v += ven[min(max(int(x.get("jcd") or 0), 0), 24)]
+        sc.append(v)
+    mx = max(sc); e = [math.exp(v - mx) for v in sc]; z = sum(e); ps = [v / z for v in e]
+    T2 = m["s2"][:180]; b2 = m["s2"][180:]
+    T3 = m["s3"][:180]; T3b = m["s3"][180:216]; b3 = m["s3"][216:]
+    st2 = [dot(F[i], b2) for i in range(6)]; st3 = [dot(F[i], b3) for i in range(6)]
+    out = {}
+    for s, (c, t) in enumerate(SCEN):
+        w = byc[c]; cw = c - 1
+        rest = [i for i in range(6) if i != w]
+        s2 = [T2[t * 36 + cw * 6 + (course[i] - 1)] + st2[i] for i in rest]
+        m2 = max(s2); e2 = [math.exp(v - m2) for v in s2]; z2 = sum(e2)
+        for k, i in enumerate(rest):
+            p2 = e2[k] / z2; c2 = course[i] - 1
+            rest3 = [j for j in rest if j != i]
+            s3 = [T3[t * 36 + cw * 6 + (course[j] - 1)] + T3b[c2 * 6 + (course[j] - 1)] + st3[j] for j in rest3]
+            m3 = max(s3); e3 = [math.exp(v - m3) for v in s3]; z3 = sum(e3)
+            for l, j in enumerate(rest3):
+                cb = "%d-%d-%d" % (w + 1, i + 1, j + 1)
+                out[cb] = out.get(cb, 0.0) + ps[s] * p2 * e3[l] / z3
+    return out, {SCEN[s]: ps[s] for s in range(NS)}
+
+
+def _q_pick(rc, odds_map=None, now_s=None):
+    """v240: Q案。展示・進入がそろっていなければ「候補」（決定窓で取り直す）。"""
+    try:
+        m = _q_model()
+        if not m:
+            return {}
+        x = _q_feats(rc) if rc else None
+        if not x:
+            return {"status": "候補", "reason": "展示・進入がまだ"}
+        P, PS = _q_probs(m, x)
+        rk = sorted(P, key=lambda c: -P[c])
+        top = sorted(PS.items(), key=lambda kv: -kv[1])[:3]
+        scen = [{"head": x["bycourse"][c] + 1, "course": c, "tech": _Q_TNAME.get(t, "他"), "p": round(p, 4)} for (c, t), p in top]
+        qv = {"scen": scen, "top5": [{"combo": c, "P": round(P[c], 4)} for c in rk[:5]]}
+        if now_s:
+            qv["t1"] = now_s
+        best = None
+        for (c, t), p in PS.items():
+            hd = x["bycourse"][c] + 1
+            if hd != 1 and (best is None or p > best[1]):
+                best = (hd, p, c, t)
+        if not best or best[1] < _Q_TH:
+            qv.update(status="見送り", reason="1号艇以外が勝つ展開で%d%%以上のものが無い（最大は%d号艇の%s %d%%）"
+                      % (int(_Q_TH * 100), best[0] if best else 0, _Q_TNAME.get(best[3], "他") if best else "", round((best[1] if best else 0) * 100)))
+            return qv
+        cs = [c for c in rk if c.split("-")[0] == str(best[0])][:_Q_N]
+        om = odds_map or {}
+        picks = [{"combo": c, "P": round(P[c], 4), "odds": _fnum(om.get(c)) or None, "stake": _Q_UNIT} for c in cs]
+        qv.update(status="買い", picks=picks,
+                  reason="%dコース（%d号艇）の%s %d%% → %d号艇頭のAI上位%d点" % (best[2], best[0], _Q_TNAME.get(best[3], "他"), round(best[1] * 100), best[0], len(picks)))
+        return qv
+    except Exception as e:
+        print("[Q案]", e, flush=True)
+        return {}
+
+
+def _q_line(uv):
+    """カード内のQ案（検証中）の1行。展開の上位と、買い／見送りを言葉で出す。金額には数えない。"""
+    if not _Q_EVAL:
+        return ""
+    qv = (uv or {}).get("qplan") or {}
+    stt = qv.get("status")
+    lab = '<b style="color:%s">%s</b>' % (_Q_COLOR, _Q_FULL)
+    dv = '<div class="tsub" style="margin-top:2px">'
+    if not stt:
+        return ""
+    if stt == "候補":
+        return '%s%s 判定待ち<span style="color:#8a97a5">（展示・進入がそろったら締切約5分前に決定）</span></div>' % (dv, lab)
+    sc = "・".join("%d号艇%s %d%%" % (s["head"], s["tech"], round(s["p"] * 100)) for s in (qv.get("scen") or []))
+    if stt == "見送り":
+        return '%s%s <b style="color:#8a97a5">→ 見送り</b><span style="color:#8a97a5">（展開: %s）</span></div>' % (dv, lab, sc)
+    pk = qv.get("picks") or []
+    res = ""
+    if str(qv.get("hit", "")) != "":
+        res = (' <b style="color:#3f6b1f">的中 %s円</b>' % f"{int(_fnum(qv.get('ret'))):,}") if str(qv.get("hit")) == "1" else ' <span style="color:#b0321e">不的中</span>'
+    return ('%s%s <b style="color:%s">→ 買い（検証中・金額に数えない）</b> %s <span style="color:#8a97a5">（%s／展開: %s）</span>%s</div>'
+            % (dv, lab, _Q_COLOR, " / ".join('<span class="combo">%s</span>' % p["combo"] for p in pk),
+               _html_mod.escape(str(qv.get("reason") or "")), sc, res))
+
+
 def _iw_line(uv):
     v = (uv or {}).get("ibwide") or {}
     if v.get("status") != "買い":
@@ -7186,6 +7508,24 @@ def _final_page_build():
         return {"buy": buy, "hits": hits, "bset": bset, "stake": stake, "ret": ret,
                 "skip": skip, "roi": (ret / stake * 100) if stake else 0}
 
+    def _kensho_stats(key):
+        """v240: 検証中の案（uv[key] に status/picks/hit/ret）の当日集計。金額は検証用で、今日の実弾合計には入れない。"""
+        buy = hits = bset = skip = 0; stake = 0.0; ret = 0.0
+        for r, u in uv_today:
+            v = (u or {}).get(key) or {}
+            if v.get("status") == "見送り":
+                skip += 1
+            if v.get("status") != "買い":
+                continue
+            buy += 1
+            if r.get("status") == "settled" and str(v.get("hit", "")) != "":
+                bset += 1
+                stake += sum((p.get("stake", 0) or 0) for p in v.get("picks") or [])
+                hits += 1 if str(v.get("hit")) == "1" else 0
+                ret += fnum(v.get("ret"))
+        return {"buy": buy, "hits": hits, "bset": bset, "stake": stake, "ret": ret,
+                "skip": skip, "roi": (ret / stake * 100) if stake else 0}
+
     def _iwplan_stats():
         """v208: I案2着広げ（検証中）の当日集計。"""
         buy = hits = bset = 0; stake = 0.0; ret = 0.0
@@ -8810,7 +9150,7 @@ def _final_page_build():
             h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
                   '%s%s%s%s%s%s%s%s</div>') % (badge, inner, _lane_line(uv), _lane_real_line(uv),
                                           _fav_line(r), _form_line(uv), _mkt1_line(uv),
-                                          _midev_line(uv) + _fplan_line(uv) + _g_line(uv) + _j_line(uv) + _o_line(uv, r) + _p_line(uv) + _k_line(uv) + _l_line(uv) + _m_line(uv) + _ib_line(uv) + _iw_line(uv) + _i_line(uv) + _ix_line(uv))
+                                          _midev_line(uv) + _fplan_line(uv) + _g_line(uv) + _j_line(uv) + _o_line(uv, r) + _p_line(uv) + _q_line(uv) + _r_line(uv) + _k_line(uv) + _l_line(uv) + _m_line(uv) + _ib_line(uv) + _iw_line(uv) + _i_line(uv) + _ix_line(uv))
         # 結果（v73: 別モデル(的中率重視)の的中/研究は出さず、実際に買いになった案だけ）
         if r.get("status") == "settled" and r.get("win_combo"):
             win = r.get("win_combo")
@@ -10008,6 +10348,29 @@ def _final_page_build():
                 out.append((sum(fnum(p.get("stake")) for p in v["picks"]), fnum(v.get("ret"))))
         return out
 
+    def _kensho_pairs_all(key):
+        """v240: 検証中の案の精算済み (投資, 払戻)。"""
+        out = []
+        for r in rows:
+            if r.get("status") != "settled" or ('"%s"' % key) not in (r.get("uv_json") or ""):
+                continue
+            try:
+                u = json.loads(r.get("uv_json") or "{}")
+            except Exception:
+                continue
+            v = u.get(key) or {}
+            if v.get("status") == "買い" and v.get("picks") and str(v.get("hit", "")) != "":
+                out.append((sum(fnum(p.get("stake")) for p in v["picks"]), fnum(v.get("ret"))))
+        return out
+
+    @_pm
+    def _rplan_pairs_all():
+        return _kensho_pairs_all("rplan")
+
+    @_pm
+    def _qplan_pairs_all():
+        return _kensho_pairs_all("qplan")
+
     @_pm
     def _pplan_pairs_all():
         """v207: P案（検証中）の精算済み (投資, 払戻)。"""
@@ -10374,6 +10737,8 @@ def _final_page_build():
                  *(((("&#129002; └ P案3BOX 展示1号艇4位以下（記録のみ・v236〜）", _pplan_rec4_pairs_all),
                      ("&#129002; └ P案 2頭流し×1号艇B級（中穴狙い・記録のみ・v236〜）", _pplan_nag_pairs_all)) if _P_V236 else ())),
                  ("&#128311; I案2着広げ（検証中）頭固定×2・3着BOX 6点（v208〜・お金には数えない）", _iwplan_pairs_all),
+                 *((("&#128302; Q案（検証中）展開読み：1号艇以外が勝つ展開%d%%以上→その艇頭のAI上位%d点（v240〜・お金には数えない）" % (int(_Q_TH * 100), _Q_N), _qplan_pairs_all),) if _Q_EVAL else ()),
+                 *((("&#129003; R案（検証中）混戦（一番人気%g倍以上）×インの艇が展示%d位以内→イン頭・%g倍以上の人気順%d点（v240〜・お金には数えない）" % (_R_MIN_ODDS, _R_EX_MAX, _R_CUT, _R_N), _rplan_pairs_all),) if _R_EVAL else ()),
                  ("&#128995; K案 混戦×見送りB×ポセイドン上位%d（実弾・v147〜）" % _K_N, _kplan_pairs_all),
                  ("&#128996; L案 C案の目×過小評価キー買い×混戦でない（実弾・v150〜）", _lplan_pairs_all),
                  ("&#128311; I案 1号艇B2級×A1なし 3連単2点（実弾・v154〜）", _ibplan_pairs_all),
@@ -10803,7 +11168,7 @@ def _final_page_build():
     def _dash_cum(plan):
         try:
             fn = {"A": lambda: _uv_pairs_all("dec_stable"), "B": lambda: _uv_pairs_all("dec40"),
-                  "J": _jplan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
+                  "J": _jplan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "R": _rplan_pairs_all, "Q": _qplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
                   "E": (lambda: _form_pairs_all(True)),
                   "R10": (lambda: _rare_pairs_all("rare", True)), "R20": (lambda: _rare_pairs_all("rare20", True)),
                   "R10B": (lambda: _rbx_tier_pairs_all("R10B")), "R20B": (lambda: _rbx_tier_pairs_all("R20B"))}.get(plan)
@@ -11082,6 +11447,12 @@ def _final_page_build():
             if _P_V236:   # v236: 記録だけの2本
                 trow.append({"label": "P案3BOX 展示1号艇4位以下（記録のみ）：同じ3BOX・20倍未満切り", "s": _psub_stats("rec4"), "color": "#8a97a5", "plan": "P4"})
                 trow.append({"label": "P案2頭流し×1号艇B級（記録のみ）：3着内順1・2番手→1〜4番手→1〜4番手・20倍未満切り", "s": _psub_stats("nag"), "color": _PN_COLOR, "plan": "PN"})
+        if _Q_EVAL:   # v240: Q案（検証中）も④の表にだけ
+            trow.append({"label": "Q案（展開読み・検証中）：1号艇以外が勝つ展開%d%%以上→その艇頭のAI上位%d点（金額は数えない）" % (int(_Q_TH * 100), _Q_N),
+                         "s": _kensho_stats("qplan"), "color": _Q_COLOR, "plan": "Q"})
+        if _R_EVAL:   # v240: R案（検証中）も④の表にだけ
+            trow.append({"label": "R案（検証中）：混戦（一番人気%g倍以上）×インの艇が展示%d位以内→イン頭・%g倍以上の人気順%d点（金額は数えない）" % (_R_MIN_ODDS, _R_EX_MAX, _R_CUT, _R_N),
+                         "s": _kensho_stats("rplan"), "color": _R_COLOR, "plan": "R"})
         if _O_LIVE and _O_KENSHO:   # v215: O案（検証中）も④の表にだけ
             trow.append({"label": "O案（検証中）：進入崩れ×1号艇頭9点（金額は数えない）", "s": _oplan_stats(), "color": _O_COLOR, "plan": "O"})
         if _A_IN_TABLE and not _A_LIVE and not any(x["plan"] == "A" for x in trow):   # v222（v228: ④の表から外す）: A案（記録のみ）も④の表にだけ（お金には数えない）
@@ -13035,6 +13406,10 @@ def _tri_settle_rows_core(rows, data, now, hd):
             uv["jplan"] = _j_settle(uv.get("jplan"), win_combo, pay)
         if uv.get("oplan"):   # v206: O案
             uv["oplan"] = _o_pre_settle(_j_settle(uv.get("oplan"), win_combo, pay), win_combo, pay)   # v235b: 見込み9点も
+        if uv.get("rplan"):   # v240: R案（検証中）
+            uv["rplan"] = _j_settle(uv.get("rplan"), win_combo, pay)
+        if uv.get("qplan"):   # v240: Q案（検証中）
+            uv["qplan"] = _j_settle(uv.get("qplan"), win_combo, pay)
         if uv.get("pplan"):   # v207: P案（検証中）
             uv["pplan"] = _j_settle(uv.get("pplan"), win_combo, pay)
             _b3 = (uv["pplan"] or {}).get("box3")
@@ -13279,6 +13654,8 @@ def tri_judge_cycle():
                                           "jplan": _jv0,   # v146 J案（v155 判定時に決定）
                                           "oplan": (_o_start(uv.get("lane"), odds_map) if _O_LIVE else {}),   # v206 O案（候補→決定窓で決める）
                                           "pplan": (_p_start(uv.get("lane"), odds_map, rc) if _P_EVAL else {}),   # v207b: 仮のBOXも   # v207 P案（検証中・金額に数えない）
+                                          "rplan": (_r_start(uv.get("lane"), rc) if _R_EVAL else {}),   # v240 R案（検証中・金額に数えない）
+                                          "qplan": (_q_pick(rc, odds_map) if _Q_EVAL else {}),   # v240 Q案（展開読み・検証中・金額に数えない）
                                           "kplan": _kv0,   # v147 K案（v155 判定時に決定）
                                           "midev": _mv0,
                                           "lplan": _lv0,   # v150 L案（v155 判定時に決定）
@@ -13358,13 +13735,17 @@ def tri_judge_cycle():
             _need_o = (_O_LIVE and _ov.get("status") == "候補")
             _pv = _uvg.get("pplan") or {}   # v207: P案（検証中）も
             _need_p = (_P_EVAL and _pv.get("status") == "候補")
+            _rv = _uvg.get("rplan") or {}   # v240: R案（検証中）も
+            _need_r = (_R_EVAL and _rv.get("status") == "候補")
+            _qv = _uvg.get("qplan") or {}   # v240: Q案（展示待ちだったもの）も
+            _need_q = (_Q_EVAL and _qv.get("status") == "候補")
             _need_g = (_gv.get("status") == "候補")
             _need_j = (_J_LIVE and _jv.get("status") == "候補")
             _need_k = (_K_EVAL and _kv.get("status") == "候補")
             _need_l = (_L_EVAL and _lv.get("status") == "候補")
             _fv = _uvg.get("fplan") or {}   # v163: F案も
             _need_f = (_fv.get("status") == "候補")
-            if not (_need_g or _need_j or _need_k or _need_l or _need_f or _need_o or _need_p):
+            if not (_need_g or _need_j or _need_k or _need_l or _need_f or _need_o or _need_p or _need_r or _need_q):
                 continue
             try:
                 _hh, _mm = [int(x) for x in str(r.get("closed_at") or "").split(":")[:2]]
@@ -13388,6 +13769,10 @@ def tri_judge_cycle():
                     _ov = dict(_ov, status="見送り", reason="決定の時刻に判定が回らなかった（時間切れ）", t1=_now_s)
                 if _need_p:
                     _pv = dict(_pv, status="見送り", reason="決定の時刻に判定が回らなかった（時間切れ）", t1=_now_s)
+                if _need_r:
+                    _rv = dict(_rv, status="見送り", reason="決定の時刻に判定が回らなかった（時間切れ）", t1=_now_s)
+                if _need_q:
+                    _qv = dict(_qv, status="見送り", reason="決定の時刻までに展示・進入がそろわなかった", t1=_now_s)
                 if _need_f:
                     _fv = dict(_fv, status="見送り", decision="見送り", picks=[], drop=_fv.get("cand") or [],
                                reason="決定の時刻に判定が回らなかった（時間切れ）", t1=_now_s)
@@ -13431,6 +13816,28 @@ def tri_judge_cycle():
                         _push_p(hd, r["jcd"], r["rno"], r.get("closed_at") or "", _pv, _mins, final=True)   # v212
                     except Exception as _pe:
                         print("[push P]", _pe, flush=True)
+                if _need_r:
+                    if _rv.get("exr") is None:
+                        try:   # v240: 判定時に展示が無かったら、決定時に取り直す
+                            _rcr = find_race(fetch_openapi(hd), int(r["jcd"]), int(r["rno"]))
+                            _rkr = _boat_ex_rank(_rcr, _rv.get("inb")) if _rcr else None
+                            if _rkr is not None:
+                                _rv = dict(_rv, exr=_rkr)
+                        except Exception as _re3:
+                            print("[R案 exr]", _re3, flush=True)
+                    try:
+                        _rv = _r_decide(_rv, _om, _now_s)
+                    except Exception as _re2:
+                        print("[R案]", _re2, flush=True)
+                        _rv = dict(_rv, status="見送り", reason="R案の計算でエラー", t1=_now_s)
+                if _need_q:
+                    try:   # v240: Q案は展示・進入がそろったところで計算する
+                        _rcq = find_race(fetch_openapi(hd), int(r["jcd"]), int(r["rno"]))
+                        _qn = _q_pick(_rcq, _om, _now_s) if _rcq else {}
+                        if _qn and _qn.get("status") != "候補":
+                            _qv = _qn
+                    except Exception as _qe:
+                        print("[Q案 決定]", _qe, flush=True)
                 if _need_o:
                     try:
                         _ov = _o_decide(_ov, _om, _now_s)
@@ -13486,6 +13893,10 @@ def tri_judge_cycle():
                 _uvg["oplan"] = _ov
             if _need_p:
                 _uvg["pplan"] = _pv
+            if _need_r:
+                _uvg["rplan"] = _rv
+            if _need_q:
+                _uvg["qplan"] = _qv
             if _need_f:
                 _uvg["fplan"] = _fv
             r["uv_json"] = json.dumps(_uvg, ensure_ascii=False)
