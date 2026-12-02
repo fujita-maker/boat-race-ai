@@ -50,8 +50,12 @@ jobs:
               head -1 data/tri_render_ledger.csv.new
               rm -f data/tri_render_ledger.csv.new
             else
-              mv data/tri_render_ledger.csv.new data/tri_render_ledger.csv
-              echo "updated: $((lines - 1)) rows"
+              # v247(2026-12-02): 台帳が100MiB（GitHubの1ファイル上限）を超えて push が弾かれ、11/25から止まっていた。
+              #   これからは gzip にして data/tri_render_ledger.csv.gz に保存する（約11MB）。
+              #   data/tri_render_ledger.csv（11/24までの版）はそのまま残し、もう更新しない。
+              gzip -9 -n -c data/tri_render_ledger.csv.new > data/tri_render_ledger.csv.gz
+              rm -f data/tri_render_ledger.csv.new
+              echo "updated: $((lines - 1)) rows -> $(wc -c < data/tri_render_ledger.csv.gz) bytes (gz)"
             fi
           else
             echo "fetch failed (Render sleeping or error) - keep existing file"
@@ -64,7 +68,7 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/tri_render_ledger.csv
+          git add data/tri_render_ledger.csv.gz
           if git diff --staged --quiet; then
             echo "no change - nothing to commit"
           else
