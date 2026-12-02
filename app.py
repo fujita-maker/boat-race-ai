@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v249(2026-12-02 藤田「黄色い枠は実弾の案とM案の当てやすいだけ」): カードの黄色い枠から記録のみ・検証中・止めた案を外す（_UVBOX_LIVE_ONLY）。表示だけ。
 # v248(2026-12-02 藤田「なんかみやすくないな」): 6艇の表の成績を1欄2段（上＝全国・下＝当地）にまとめ、性別は女子だけピンクの「女」を艇番の右に。
 #   当地勝率が全国より0.5以上高い＝緑・低い＝赤。/power の出走表は v247 のまま。表示だけ。
 # v247(2026-12-02 藤田「女性男性がわかるようにしてほしいのと 全国 当地 勝率 2連対率 3連対率 も表記して」):
@@ -1741,6 +1742,12 @@ def _form_watch_note(gv):
             '買うかは判断してください</span></div>') % "／".join(ws)
 
 
+# v249(2026-12-02 藤田「過小評価キーのところの黄色い枠、実弾の案とM案の当てやすいだけを出して欲しい」):
+#   カードの黄色い枠には、進入（展示・本番）・オッズの荒れ具合（本命オッズ）・実弾の案（今は E案・O案）・M案だけを出す。
+#   記録のみ・検証中・止めた案（A/B/≥55・C・F・G・I・J・K・L・P など）と1号艇の値段の行は出さない。何も無いレースは枠ごと出さない。False で元に戻る。
+_UVBOX_LIVE_ONLY = True
+
+
 def _form_line(uv):
     """v95: E案フォーメーションの1行。買いのときは緑で買い目を出す。"""
     gv = (uv or {}).get("form") or {}
@@ -1791,13 +1798,19 @@ def _mkt1_line(uv):
         float(kv.get("model_p1") or 0), col, float(kv.get("ev") or 0))
 
 
-def _fav_line(r):
+def _fav_line(r, plain=False):
     """v91: そのレースの『本命オッズ』＝割れ具合を1行で出す。判定時の記録から作るだけ。
     帯の意味(台帳8/28〜9/19の実額実測): <8倍=ガチガチ(C案53%)／8〜25倍=C案の土俵(119%・大穴3本抜き100%)
     ／25〜40倍=A案B案の死に帯(A案0/24・B案16%)／≥40倍=大荒れ確定(C案51%・大穴3本抜き0%)。"""
     fo = _fav_odds(r)
     if fo is None:
         return ""
+    if plain:   # v249: 止めた案の名前を出さず、荒れ具合だけ
+        lab, col = (("ガチガチ（本命が堅い）", "#8a97a5") if fo < 8 else ("中くらいに割れている", "#1c7a38") if fo < 25
+                    else ("荒れ気味（激戦）", "#b8860b") if fo < 40 else ("大荒れ", "#b23b3b"))
+        return ('<div class="tsub" style="margin-top:2px">オッズの荒れ具合：本命 <b>%.1f</b> 倍'
+                '<span style="color:%s;font-weight:700">　%s</span>'
+                '<span style="color:#8a97a5">（8倍未満＝堅い／8〜25倍＝割れ／25〜40倍＝荒れ気味／40倍以上＝大荒れ）</span></div>') % (fo, col, lab)
     if fo < 8:
         lab, col = "ガチガチ", "#8a97a5"
     elif fo < 25:
@@ -9101,7 +9114,18 @@ def _final_page_build():
                 inner += '　<span class="tsub">%s</span>' % (uv.get("reason", "")[:60])
             if d40 == "買い" and uv.get("dec40_lane") in ("買い", "見送り"):
                 badge += ' ／ ' + _bdg("進入クリーン:", uv["dec40_lane"])
-            h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
+            if _UVBOX_LIVE_ONLY:   # v249: 黄色い枠は実弾の案とM案（当てやすい）だけ
+                _bx = ((badge + inner) if (_A_LIVE or _B_LIVE) else "")
+                _bx += _lane_line(uv) + _lane_real_line(uv) + _fav_line(r, plain=True)   # 藤田「進入は必要・オッズが荒れてるかどうかも」
+                _bx += (_form_line(uv) + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
+                        + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "") + (_o_line(uv, r) if _O_LIVE else "")
+                        + (_k_line(uv) if _K_LIVE else "") + (_l_line(uv) if _L_LIVE else "") + _m_line(uv)
+                        + (_ib_line(uv) + _i_line(uv) if (_IB_LIVE and _IB_BUY) else ""))
+                if _bx.strip():
+                    h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
+                          '%s</div>') % _bx
+            else:
+              h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
                   '%s%s%s%s%s%s%s%s</div>') % (badge, inner, _lane_line(uv), _lane_real_line(uv),
                                           _fav_line(r), _form_line(uv), _mkt1_line(uv),
                                           _midev_line(uv) + _fplan_line(uv) + _g_line(uv) + _j_line(uv) + _o_line(uv, r) + _p_line(uv) + _k_line(uv) + _l_line(uv) + _m_line(uv) + _ib_line(uv) + _iw_line(uv) + _i_line(uv) + _ix_line(uv))
