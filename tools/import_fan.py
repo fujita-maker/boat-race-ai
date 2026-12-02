@@ -99,6 +99,12 @@ def main(name):
     out = {"file": name, "from": r0["from"], "to": r0["to"], "racers": len(stats), "stats": stats}
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+    try:   # v247: ファン手帳の性別で data/racer_sex.json を上書き
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import racer_sex
+        racer_sex.merge_fan(recs, name)
+    except Exception as e:
+        print("racer_sex merge failed", type(e).__name__, e)
     print("saved", name, r0["from"], r0["to"], len(stats), "racers", "reclen", RECLEN, "line0", len(lines[0]))
 
 

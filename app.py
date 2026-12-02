@@ -25,6 +25,10 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v247(2026-12-02 藤田「女性男性がわかるようにしてほしいのと 全国 当地 勝率 2連対率 3連対率 も表記して」):
+#   6艇の表（全カード・①・各案）と /power の出走表に「性別（女＝ピンク）」と全国・当地の勝率／2連率／3連率を出す。表示だけ（判定・買い目・台帳は変えない）。
+#   性別は openapi に無いので data/racer_sex.json（女子だけのレースに出た選手＝女子・tools/racer_sex.py が毎晩足す・ファン手帳を取り込めば上書き）。
+#   今日の女子戦（題にレディース・ヴィーナス等）はその場で全員を女子にする。
 # v189(2026-10-22 藤田「F案も検証して」): F案の判定時10〜20倍の点は、締切5分前に3割以上下がっても買う（下がった組を捨てる根拠が無かった）。
 # v188(2026-10-22 藤田「A案とE案の精度を上げるには？溜まってる実践データで検証して」):
 #   A案: v179 の EV1.0以上・15倍以上 の下限を外す（EV2.5未満・150倍以下・1着(裏)/2着(逆)除外は残す）。的中R 14.5%→32.0%。
@@ -5340,6 +5344,68 @@ _CLS_STYLE = {"A1": "background:#b23b3b;color:#fff", "A2": "background:#e8a33d;c
               "B1": "background:#e8ecf1;color:#2c3742", "B2": "background:#f4f6f8;color:#8a97a5"}
 
 
+_SEX_CACHE = {"t": 0.0, "d": None}
+_SEX_SHOW = True   # v247: 6艇の表・/power に性別を出す（False で消える）
+_SEX_WOMEN_TITLE = re.compile(r"女子|レディース|ヴィーナス|ビーナス|クイーン|オールレディ|ガールズ")
+_SEX_MIXED_TITLE = re.compile(r"男女|/|／|ＶＳ|VS|vs|対抗|ほぼ|ルーキー|混合")
+
+
+def _sex_women_race(rc):
+    """v247: 女子だけのレースか（tools/racer_sex.py と同じ決まり）。"""
+    try:
+        t = str(rc.get("title") or ""); s = str(rc.get("subtitle") or "")
+    except Exception:
+        return False
+    if _SEX_MIXED_TITLE.search(t) or ("男子" in t and "女子" in t):
+        return "女子" in s
+    return bool(_SEX_WOMEN_TITLE.search(t)) or "女子" in s
+
+
+def _racer_sex_map():
+    """v247: data/racer_sex.json の {登番: 名前}（女子）。GitHub の最新→無ければデプロイ時のファイル。6時間キャッシュ。"""
+    now_ = time.time()
+    if _SEX_CACHE["d"] is not None and now_ - _SEX_CACHE["t"] < 6 * 3600:
+        return _SEX_CACHE["d"]
+    d = None
+    try:
+        d = _gh_json("racer_sex.json")
+    except Exception:
+        d = None
+    if not d:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "racer_sex.json"), encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = None
+    w = {str(k): v for k, v in ((d or {}).get("women") or {}).items()}
+    if d:
+        _SEX_CACHE.update(t=now_, d=w)
+    else:
+        _SEX_CACHE["t"] = now_ - 6 * 3600 + 600
+        _SEX_CACHE["d"] = _SEX_CACHE["d"] or {}
+    return _SEX_CACHE["d"] if _SEX_CACHE["d"] is not None else w
+
+
+def _racer_sex(toban, women_race=False):
+    """v247: "女" / "男" / ""（名簿が取れないとき）。"""
+    if women_race:
+        return "女"
+    m = _racer_sex_map()
+    if not m:
+        return ""
+    return "女" if str(toban or "") in m else "男"
+
+
+def _sex_badge(sx):
+    """v247: 女＝ピンクの札、男＝薄い灰色の字。"""
+    if sx == "女":
+        return ('<span style="display:inline-block;min-width:16px;border-radius:4px;padding:0 3px;font-size:10px;'
+                'font-weight:800;text-align:center;background:#e0457b;color:#fff">女</span>')
+    if sx == "男":
+        return '<span style="font-size:10px;color:#8a97a5">男</span>'
+    return '<span style="font-size:10px;color:#8a97a5">—</span>'
+
+
 def _boat_info(rc):
     """出走表から {枠: {"cls","nat","n2"}}。取れなければ {}。"""
     out = {}
@@ -5348,11 +5414,15 @@ def _boat_info(rc):
     try:
         ents = []
         _collect_with_key(rc, "national_win_rate", ents)
+        _wr = _sex_women_race(rc) if _SEX_SHOW else False   # v247
         for e in ents:
             n = int(e.get("entry_number") or 0)
             if 1 <= n <= 6:
                 out[n] = {"cls": e.get("rank_number_source") or "", "nat": e.get("national_win_rate"),
                           "n2": e.get("national_top_2_percent"),
+                          "n3": e.get("national_top_3_percent"), "loc2": e.get("local_top_2_percent"),   # v247
+                          "loc3": e.get("local_top_3_percent"),
+                          "sex": _racer_sex(e.get("number"), _wr) if _SEX_SHOW else "",
                           "loc": e.get("local_win_rate"), "motor": e.get("motor_top_2_percent"),   # v191: 能力指数用
                           "st": e.get("average_start_timing"), "toban": e.get("number"),   # v202: 登番
                           "avgst": e.get("average_start_timing")}   # v227: 表示用の全国平均ST（展示STで上書きしない）
@@ -5414,12 +5484,20 @@ def _boat6_table(ex, info=None, hl=None, color=None):
     st_best = min(_sts) if _sts else None
     hc = color or "#1c7a38"
     th = 'style="padding:1px 5px;font-size:10px;color:#8a97a5;font-weight:600;text-align:%s"'
+    # v247: 全国・当地の勝率／2連率／3連率（各列で一番高い値を太字）と性別。見出しは2段（全国・当地をまとめる）。
+    _rk = ("nat", "n2", "n3", "loc", "loc2", "loc3")
+    _rbest = {k: max((_fnum(i.get(k)) for i in info.values()), default=0) for k in _rk}
+    th2 = th.replace('style="', 'rowspan="2" style="')
+    thg = 'colspan="3" style="padding:1px 5px;font-size:10px;color:#5c6b7a;font-weight:700;text-align:center;border-bottom:1px solid #dde2e8"'
     h = ('<table style="border-collapse:collapse;margin:0;width:auto;font-size:12px;line-height:1.35">'
-         '<tr><th %s>艇</th><th %s>級</th><th %s>勝率</th><th %s>2連率</th><th %s>展示</th><th %s>平均ST</th>%s</tr>'
-         % (th % "center", th % "center", th % "right", th % "right", th % "right", th % "right",
-            (('<th %s>％＝1着の確率（実践データ・枠込み）<span style="font-weight:400">／棒＝能力指数 (平均50・枠は見ない)</span></th>' % (th % "left"))
+         '<tr><th %s>艇</th>%s<th %s>級</th><th %s>全国</th><th %s>当地</th><th %s>展示</th><th %s>平均ST</th>%s</tr>'
+         '<tr><th %s>勝率</th><th %s>2連</th><th %s>3連</th><th %s>勝率</th><th %s>2連</th><th %s>3連</th></tr>'
+         % (th2 % "center", ('<th %s>性別</th>' % (th2 % "center")) if _SEX_SHOW else "", th2 % "center", thg, thg,
+            th2 % "right", th2 % "right",
+            (('<th rowspan="2" %s>％＝1着の確率（実践データ・枠込み）<span style="font-weight:400">／棒＝能力指数 (平均50・枠は見ない)</span></th>' % (th % "left"))
              if (_JB_SHOW and info and all((info.get(f) or {}).get("jb") for f in range(1, 7))) else
-             ('<th %s>能力指数<span style="font-weight:400"> (平均50・枠は見ない)／1着確率(枠込み)%s</span></th>' % (th % "left", "／棒の下＝今節の平均着順（小さいほど好調）・今日のコースでの1着回数（v202）" if _PW2_SHOW else ""))) if _ABIL_BAR else ""))
+             ('<th rowspan="2" %s>能力指数<span style="font-weight:400"> (平均50・枠は見ない)／1着確率(枠込み)%s</span></th>' % (th % "left", "／棒の下＝今節の平均着順（小さいほど好調）・今日のコースでの1着回数（v202）" if _PW2_SHOW else ""))) if _ABIL_BAR else "",
+            th % "right", th % "right", th % "right", th % "right", th % "right", th % "right"))
     # v191: 能力指数の横棒(自モデル・コース抜き)。級・全国/当地勝率・モーター2連率・ST・展示から。
     abil = {}
     if _ABIL_BAR and info:
@@ -5454,8 +5532,15 @@ def _boat6_table(ex, info=None, hl=None, color=None):
                 % (bg, fg, bd, f))
         cls_s = ('<span style="display:inline-block;min-width:22px;border-radius:4px;padding:0 3px;font-size:10px;'
                  'font-weight:700;text-align:center;%s">%s</span>' % (_CLS_STYLE.get(cls, "color:#8a97a5"), cls or "—"))
-        nat_s = ("<b>%.2f</b>" % nat if nat and nat >= nat_best - 1e-9 else ("%.2f" % nat if nat else "—"))
-        n2_s = ("%.1f%%" % n2) if n2 else "—"
+        def _rcell(k, fmt):   # v247: 列で一番高い値は太字・無ければ「—」
+            x = _fnum(it.get(k))
+            if not x:
+                return '<span style="color:#8a97a5">—</span>'
+            return ("<b>" + fmt + "</b>") % x if x >= _rbest[k] - 1e-9 else fmt % x
+        nat_s = _rcell("nat", "%.2f"); n2_s = _rcell("n2", "%.1f%%")
+        rates_s = "".join('<td style="padding:1px 5px;text-align:right;white-space:nowrap;border-top:1px solid #eef1f4">%s</td>' % c
+                          for c in (nat_s, n2_s, _rcell("n3", "%.1f%%"), _rcell("loc", "%.2f"), _rcell("loc2", "%.1f%%"), _rcell("loc3", "%.1f%%")))
+        sex_s = ('<td style="padding:1px 5px;text-align:center;white-space:nowrap;border-top:1px solid #eef1f4">%s</td>' % _sex_badge(it.get("sex"))) if _SEX_SHOW else ""
         v = ex.get(f)
         if v is None:
             ex_s = '<span style="color:#8a97a5">%s</span>' % ("—" if have_ex else "待ち")
@@ -5483,9 +5568,9 @@ def _boat6_table(ex, info=None, hl=None, color=None):
             ast_s = ('<b style="color:#1c7a38">%.2f</b>' % _ast) if (st_best is not None and _ast <= st_best + 1e-9) else ("%.2f" % _ast)
         else:
             ast_s = '<span style="color:#8a97a5">—</span>'
-        h += ('<tr style="%s"><td %s>%s</td><td %s>%s</td><td %s>%s</td><td %s>%s</td><td %s>%s</td><td %s>%s</td>%s</tr>'
-              % (row_bg, td % "center", chip, td % "center", cls_s, td % "right", nat_s,
-                 td % "right", n2_s, td % "right", ex_s, td % "right", ast_s, bar_s))
+        h += ('<tr style="%s"><td %s>%s</td>%s<td %s>%s</td>%s<td %s>%s</td><td %s>%s</td>%s</tr>'
+              % (row_bg, td % "center", chip, sex_s, td % "center", cls_s, rates_s,
+                 td % "right", ex_s, td % "right", ast_s, bar_s))
     return h + "</table>" + _ex1x_line(info)   # v243
 
 
@@ -15553,16 +15638,27 @@ def power_page(jcd: int = Query(0), rno: int = Query(0), hd: str = Query("")):
 
     # 出走表
     rows = ""
+    _wr = _sex_women_race(race) if _SEX_SHOW else False   # v247
+    _pk = (("national_win_rate", "%.2f"), ("national_top_2_percent", "%.1f%%"), ("national_top_3_percent", "%.1f%%"),
+           ("local_win_rate", "%.2f"), ("local_top_2_percent", "%.1f%%"), ("local_top_3_percent", "%.1f%%"))
+    _pbest = {k: max((_num(x.get(k), 0) or 0 for x in ents.values()), default=0) for k, _ in _pk}
+
+    def _pcell(e, k, fmt):   # v247: 列で一番高い値は太字
+        v = _num(e.get(k), 0) if e.get(k) is not None else 0
+        if not v:
+            return "<td>—</td>"
+        return ("<td><b>" + fmt + "</b></td>") % v if v >= _pbest[k] - 1e-9 else ("<td>" + fmt + "</td>") % v
     for b in boats:
         f = b["frame"]; e = ents.get(f, {}); bg, fg = _PWX_COL[f]
         fl = "F%s/L%s" % (e.get("flying_count", 0) or 0, e.get("late_count", 0) or 0)
         ex = _num(b.get("ex"), None)
-        rows += ('<tr><td class="ln" style="background:%s;color:%s">%d</td><td class="nm">%s<small>%s</small></td>'
-                 '<td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>') % (
-            bg, fg, f, (b.get("name") or "").replace("　", " "), b.get("cls") or "",
+        sx = (" " + _sex_badge(_racer_sex(e.get("number"), _wr))) if _SEX_SHOW else ""
+        rows += ('<tr><td class="ln" style="background:%s;color:%s">%d</td><td class="nm">%s<small>%s</small>%s</td>'
+                 '<td>%s</td><td>%s</td><td>%s</td>%s<td>%s</td><td>%s</td></tr>') % (
+            bg, fg, f, (b.get("name") or "").replace("　", " "), b.get("cls") or "", sx,
             ("%s歳/%skg" % (e.get("age", "—"), e.get("weight", "—"))), fl,
             ("%.2f" % _num(e.get("average_start_timing"), 0)) if e.get("average_start_timing") is not None else "—",
-            ("%.2f" % _num(b.get("nat"), 0)) if b.get("nat") is not None else "—",
+            "".join(_pcell(e, k, fm) for k, fm in _pk),
             ("%.1f%%" % _num(b.get("motor"), 0)) if b.get("motor") is not None else "—",
             ("%.2f" % ex) if ex is not None else "—")
 
@@ -15657,7 +15753,8 @@ td.nm{text-align:left}td.nm small{color:var(--sub);margin-left:4px}
 <div class="meta">%(hd)s・%(now)s 取得・展示 %(hx)d/6艇%(exn)s</div>
 <div class="vt">%(vt)s</div><div class="rt">%(rt)s</div>
 <div class="card"><h2>ボートレーサー</h2><div class="tbl"><table>
-<tr><th style="text-align:center">枠</th><th style="text-align:left">選手</th><th>年齢/体重</th><th>F/L</th><th>平均ST</th><th>全国勝率</th><th>モーター2連</th><th>展示</th></tr>
+<tr><th rowspan="2" style="text-align:center">枠</th><th rowspan="2" style="text-align:left">選手</th><th rowspan="2">年齢/体重</th><th rowspan="2">F/L</th><th rowspan="2">平均ST</th><th colspan="3" style="text-align:center">全国</th><th colspan="3" style="text-align:center">当地</th><th rowspan="2">モーター2連</th><th rowspan="2">展示</th></tr>
+<tr><th>勝率</th><th>2連</th><th>3連</th><th>勝率</th><th>2連</th><th>3連</th></tr>
 %(rows)s</table></div></div>
 <div class="card"><h2>%(jbt)s</h2>
 <div class="lg">%(jblg)s</div>
