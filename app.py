@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v250(2026-12-02 藤田): 黄色い枠に 希少・波乱の目BOX／波乱の目・拡張版／O案／M案3点版／E案／P案3BOX／I案2着広げ を並べる（表示だけ）。
 # v249(2026-12-02 藤田「黄色い枠は実弾の案とM案の当てやすいだけ」): カードの黄色い枠から記録のみ・検証中・止めた案を外す（_UVBOX_LIVE_ONLY）。表示だけ。
 # v248(2026-12-02 藤田「なんかみやすくないな」): 6艇の表の成績を1欄2段（上＝全国・下＝当地）にまとめ、性別は女子だけピンクの「女」を艇番の右に。
 #   当地勝率が全国より0.5以上高い＝緑・低い＝赤。/power の出走表は v247 のまま。表示だけ。
@@ -9117,9 +9118,12 @@ def _final_page_build():
             if _UVBOX_LIVE_ONLY:   # v249: 黄色い枠は実弾の案とM案（当てやすい）だけ
                 _bx = ((badge + inner) if (_A_LIVE or _B_LIVE) else "")
                 _bx += _lane_line(uv) + _lane_real_line(uv) + _fav_line(r, plain=True)   # 藤田「進入は必要・オッズが荒れてるかどうかも」
-                _bx += (_form_line(uv) + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
-                        + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "") + (_o_line(uv, r) if _O_LIVE else "")
-                        + (_k_line(uv) if _K_LIVE else "") + (_l_line(uv) if _L_LIVE else "") + _m_line(uv)
+                # v250(藤田): 並び＝希少・波乱の目BOX／波乱の目・拡張版／O案／M案3点版／E案／P案3BOX／I案2着広げ
+                _bx += (_rarebox_line(uv, r) + (_o_line(uv, r) if _O_LIVE else "") + _m_line(uv) + _form_line(uv)
+                        + (_p_line(uv) if _P_EVAL else "") + (_iw_line(uv) if _IW_EVAL else "")
+                        + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
+                        + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "")
+                        + (_k_line(uv) if _K_LIVE else "") + (_l_line(uv) if _L_LIVE else "")
                         + (_ib_line(uv) + _i_line(uv) if (_IB_LIVE and _IB_BUY) else ""))
                 if _bx.strip():
                     h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
@@ -12643,6 +12647,47 @@ def _box_ok(rr, hd=None, rno=None):
         return True
     ab = (rr or {}).get("ab")
     return True if not ab else bool(ab.get("ok"))
+
+
+def _rarebox_line(uv, r):
+    """v250(藤田「希少・波乱の目 BOX／波乱の目・拡張版も黄色い枠に」): 波乱の目の対象レースだけ、BOXの買い／見送りを1行ずつ。
+    買うのは拡張版（≤20%）側で1回だけ（≤10%も含む・二重買いなし）。"""
+    try:
+        out = ""
+        hd = (r or {}).get("date"); rno = (r or {}).get("rno")
+        r20 = (uv or {}).get("rare20") or {}
+        for key, name in (("rare", "希少・波乱の目 BOX"), ("rare20", "波乱の目・拡張版")):
+            rr = (uv or {}).get(key) or {}
+            if not rr.get("flag"):
+                continue
+            rb = r20 if r20.get("flag") else rr   # 買い・BOXの中身は拡張版側
+            if rb.get("ex_skip") is None:
+                st, col = (("見送り（展示が取れず）" if (r or {}).get("status") == "settled" else "展示待ち"), "#8a97a5")
+            elif rb.get("ex_skip"):
+                st, col = "見送り（展示で1号艇%s位）" % (rb.get("ex_rank1") or "上"), "#8a97a5"
+            elif not (_RARE_BOX_LIVE and _box_ok(rb, hd, rno)):
+                st, col = "見送り（条件外＝記録のみ）", "#8a97a5"
+            else:
+                st, col = "&#128994; 買い", "#1c7a38"
+            bx = []
+            for bk in ("box2", "box4"):
+                b = rb.get(bk) or {}
+                if b.get("picks"):
+                    res = ""
+                    if str(b.get("hit", "")) == "1":
+                        res = ' <span class="res-hit">的中 %s円</span>' % f"{int(_fnum(b.get('ret'))):,}"
+                    elif str(b.get("hit", "")) == "0":
+                        res = ' <span class="res-miss">不的中</span>'
+                    if res and "買い" not in st:
+                        res = '<span style="color:#8a97a5">（買っていない）</span>' + res
+                    bx.append("%s %s（%d点）%s" % (b.get("type") or "", "・".join(str(x) for x in (b.get("boats") or [])), len(b["picks"]), res))
+            note = "（買いは拡張版側で1回）" if (key == "rare" and r20.get("flag")) else ""
+            out += ('<div class="tsub" style="margin-top:2px"><b style="color:#b23b3b">%s</b>　<b style="color:%s">%s</b>%s%s</div>'
+                    % (name, col, st, ("　" + " ／ ".join(bx)) if bx else "", note))
+        return out
+    except Exception as _e:
+        print("[v250 rarebox]", _e, flush=True)
+        return ""
 
 
 def _ab_label(rr):
