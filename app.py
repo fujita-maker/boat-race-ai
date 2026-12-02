@@ -25,6 +25,8 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v248(2026-12-02 藤田「なんかみやすくないな」): 6艇の表の成績を1欄2段（上＝全国・下＝当地）にまとめ、性別は女子だけピンクの「女」を艇番の右に。
+#   当地勝率が全国より0.5以上高い＝緑・低い＝赤。/power の出走表は v247 のまま。表示だけ。
 # v247(2026-12-02 藤田「女性男性がわかるようにしてほしいのと 全国 当地 勝率 2連対率 3連対率 も表記して」):
 #   6艇の表（全カード・①・各案）と /power の出走表に「性別（女＝ピンク）」と全国・当地の勝率／2連率／3連率を出す。表示だけ（判定・買い目・台帳は変えない）。
 #   性別は openapi に無いので data/racer_sex.json（女子だけのレースに出た選手＝女子・tools/racer_sex.py が毎晩足す・ファン手帳を取り込めば上書き）。
@@ -5487,17 +5489,19 @@ def _boat6_table(ex, info=None, hl=None, color=None):
     # v247: 全国・当地の勝率／2連率／3連率（各列で一番高い値を太字）と性別。見出しは2段（全国・当地をまとめる）。
     _rk = ("nat", "n2", "n3", "loc", "loc2", "loc3")
     _rbest = {k: max((_fnum(i.get(k)) for i in info.values()), default=0) for k in _rk}
-    th2 = th.replace('style="', 'rowspan="2" style="')
-    thg = 'colspan="3" style="padding:1px 5px;font-size:10px;color:#5c6b7a;font-weight:700;text-align:center;border-bottom:1px solid #dde2e8"'
+    # v248(藤田「なんかみやすくないな」): 列を横に12本並べるのをやめ、成績を1つの欄に2段（上＝全国・下＝当地）でまとめる。
+    #   性別は「女」だけ艇番の右にピンクの札（男は何も出さない）。当地勝率が全国より0.5以上高い＝緑、0.5以上低い＝赤。
+    _barh = ((('<th %s>％＝1着の確率（実践データ・枠込み）<span style="font-weight:400">／棒＝能力指数 (平均50・枠は見ない)</span></th>' % (th % "left"))
+              if (_JB_SHOW and info and all((info.get(f) or {}).get("jb") for f in range(1, 7))) else
+              ('<th %s>能力指数<span style="font-weight:400"> (平均50・枠は見ない)／1着確率(枠込み)%s</span></th>' % (th % "left", "／棒の下＝今節の平均着順（小さいほど好調）・今日のコースでの1着回数（v202）" if _PW2_SHOW else "")))
+             if _ABIL_BAR else "")
     h = ('<table style="border-collapse:collapse;margin:0;width:auto;font-size:12px;line-height:1.35">'
-         '<tr><th %s>艇</th>%s<th %s>級</th><th %s>全国</th><th %s>当地</th><th %s>展示</th><th %s>平均ST</th>%s</tr>'
-         '<tr><th %s>勝率</th><th %s>2連</th><th %s>3連</th><th %s>勝率</th><th %s>2連</th><th %s>3連</th></tr>'
-         % (th2 % "center", ('<th %s>性別</th>' % (th2 % "center")) if _SEX_SHOW else "", th2 % "center", thg, thg,
-            th2 % "right", th2 % "right",
-            (('<th rowspan="2" %s>％＝1着の確率（実践データ・枠込み）<span style="font-weight:400">／棒＝能力指数 (平均50・枠は見ない)</span></th>' % (th % "left"))
-             if (_JB_SHOW and info and all((info.get(f) or {}).get("jb") for f in range(1, 7))) else
-             ('<th rowspan="2" %s>能力指数<span style="font-weight:400"> (平均50・枠は見ない)／1着確率(枠込み)%s</span></th>' % (th % "left", "／棒の下＝今節の平均着順（小さいほど好調）・今日のコースでの1着回数（v202）" if _PW2_SHOW else ""))) if _ABIL_BAR else "",
-            th % "right", th % "right", th % "right", th % "right", th % "right", th % "right"))
+         '<tr><th %s>艇</th><th %s>級</th><th %s><span style="display:inline-block;width:20px"></span>'
+         '<span style="display:inline-block;width:30px;text-align:right">勝率</span>'
+         '<span style="display:inline-block;width:46px;text-align:right">2連率</span>'
+         '<span style="display:inline-block;width:46px;text-align:right">3連率</span></th>'
+         '<th %s>展示</th><th %s>平均ST</th>%s</tr>'
+         % (th % "center", th % "center", th % "left", th % "right", th % "right", _barh))
     # v191: 能力指数の横棒(自モデル・コース抜き)。級・全国/当地勝率・モーター2連率・ST・展示から。
     abil = {}
     if _ABIL_BAR and info:
@@ -5532,15 +5536,24 @@ def _boat6_table(ex, info=None, hl=None, color=None):
                 % (bg, fg, bd, f))
         cls_s = ('<span style="display:inline-block;min-width:22px;border-radius:4px;padding:0 3px;font-size:10px;'
                  'font-weight:700;text-align:center;%s">%s</span>' % (_CLS_STYLE.get(cls, "color:#8a97a5"), cls or "—"))
-        def _rcell(k, fmt):   # v247: 列で一番高い値は太字・無ければ「—」
+        def _rnum(k, fmt, w):   # v248: 列で一番高い値は太字・無ければ「—」。幅をそろえて縦に並ぶように
             x = _fnum(it.get(k))
-            if not x:
-                return '<span style="color:#8a97a5">—</span>'
-            return ("<b>" + fmt + "</b>") % x if x >= _rbest[k] - 1e-9 else fmt % x
-        nat_s = _rcell("nat", "%.2f"); n2_s = _rcell("n2", "%.1f%%")
-        rates_s = "".join('<td style="padding:1px 5px;text-align:right;white-space:nowrap;border-top:1px solid #eef1f4">%s</td>' % c
-                          for c in (nat_s, n2_s, _rcell("n3", "%.1f%%"), _rcell("loc", "%.2f"), _rcell("loc2", "%.1f%%"), _rcell("loc3", "%.1f%%")))
-        sex_s = ('<td style="padding:1px 5px;text-align:center;white-space:nowrap;border-top:1px solid #eef1f4">%s</td>' % _sex_badge(it.get("sex"))) if _SEX_SHOW else ""
+            t = ('<span style="color:#8a97a5">—</span>' if not x else
+                 (("<b>" + fmt + "</b>") % x if x >= _rbest[k] - 1e-9 else fmt % x))
+            return '<span style="display:inline-block;width:%dpx;text-align:right">%s</span>' % (w, t)
+        _gn, _gl = _fnum(it.get("nat")), _fnum(it.get("loc"))
+        _lc = ("color:#1c7a38" if (_gl and _gn and _gl >= _gn + 0.5) else
+               ("color:#b23b3b" if (_gl and _gn and _gl <= _gn - 0.5) else "color:#5c6b7a"))
+        rates_s = ('<td style="padding:1px 5px;text-align:left;white-space:nowrap;border-top:1px solid #eef1f4;'
+                   'font-variant-numeric:tabular-nums;line-height:1.25">'
+                   '<div><span style="font-size:9px;color:#8a97a5;display:inline-block;width:20px">全国</span>%s%s%s</div>'
+                   '<div style="font-size:11px;color:#5c6b7a"><span style="font-size:9px;color:#8a97a5;display:inline-block;width:20px">当地</span>'
+                   '<span style="%s">%s</span>%s%s</div></td>'
+                   % (_rnum("nat", "%.2f", 30), _rnum("n2", "%.1f%%", 46), _rnum("n3", "%.1f%%", 46),
+                      _lc + (";font-weight:700" if _lc != "color:#5c6b7a" else ""), _rnum("loc", "%.2f", 30),
+                      _rnum("loc2", "%.1f%%", 46), _rnum("loc3", "%.1f%%", 46)))
+        if _SEX_SHOW and it.get("sex") == "女":
+            chip += ' ' + _sex_badge("女")
         v = ex.get(f)
         if v is None:
             ex_s = '<span style="color:#8a97a5">%s</span>' % ("—" if have_ex else "待ち")
@@ -5568,8 +5581,8 @@ def _boat6_table(ex, info=None, hl=None, color=None):
             ast_s = ('<b style="color:#1c7a38">%.2f</b>' % _ast) if (st_best is not None and _ast <= st_best + 1e-9) else ("%.2f" % _ast)
         else:
             ast_s = '<span style="color:#8a97a5">—</span>'
-        h += ('<tr style="%s"><td %s>%s</td>%s<td %s>%s</td>%s<td %s>%s</td><td %s>%s</td>%s</tr>'
-              % (row_bg, td % "center", chip, sex_s, td % "center", cls_s, rates_s,
+        h += ('<tr style="%s"><td %s>%s</td><td %s>%s</td>%s<td %s>%s</td><td %s>%s</td>%s</tr>'
+              % (row_bg, td % "left", chip, td % "center", cls_s, rates_s,
                  td % "right", ex_s, td % "right", ast_s, bar_s))
     return h + "</table>" + _ex1x_line(info)   # v243
 
