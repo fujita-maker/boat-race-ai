@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v254(2026-12-05 藤田「I案も検証中にして買い目に出さないで」): I案2着広げを検証中に戻し（_IW_LIVE=False）、買い目の表・黄色い枠に出さない（_IW_HIDE_BUY）。④の表と記録は続ける。I案（新I案）は記録のみのまま。
 # v253(2026-12-05 藤田「これをO案にして買い目の検証中にして　今のO案は買い目に出さない」): O案を「荒れやすい崩れレース（1号艇の勝率3位以下・市場の1号艇1着40%未満・A級3人以上のうち2つ以上）×3連単BOX上位5個×締切約5分前200〜500倍の目」に作り替えて検証中（お金に数えない）。旧O案は出さない。
 # v252(2026-12-02 藤田「1点1,000円の均等配分 目印あり×10倍以上 で進めて」): O案は「目印」があるレースだけ買い、9点のうち10倍以上を買う。
 #   目印＝展示で1号艇1位 か 判定時→決定時に市場の1号艇1着率が+1pt超（1号艇が買われた）。目印なしは見送り（9点は skip_picks に紙の数字で残す）。
@@ -3819,6 +3820,11 @@ _P_BG = "#f3effa"
 #   実弾化の時点の成績（台帳）: P案 12R 的中3・回収311%・上位3本除外0%／I案2着広げ 17R 的中6・回収104%・上位3本除外20%（目安の100R・90%には未達）。
 _P_LIVE = True
 _IW_LIVE = True
+# v254(2026-12-05 藤田「I案も検証中にして買い目に出さないで」): I案2着広げを実弾から検証中に戻す（お金に数えない・通知なし）。
+#   買い目の表・黄色い枠には出さず、判定・記録・精算と④の表（I案2着広げ（検証中））だけ続ける。
+#   検証（[[boat-race-iplan-atama-1205]]）: 19R 93.4%（頭1号艇12R 147.9%／頭1号艇以外7R 0%）。I案（新I案）は v228 から記録のみのまま。
+_IW_LIVE = False
+_IW_HIDE_BUY = True
 _P_TAG = "" if _P_LIVE else "（検証中）"
 _P_NAME = "P案3BOX版" if _P_V224 else "P案"   # v224: 画面・通知での名前
 _P_FULL = _P_NAME + _P_TAG                     # 例「P案3BOX版（検証中）」
@@ -9062,7 +9068,7 @@ def _final_page_build():
         _pv_c = (uv.get("pplan") or {}) if uv else {}
         _ppk = (_pv_c.get("picks") or []) if (_P_EVAL and _pv_c.get("status") == "買い") else []   # v207: P案（検証中）
         _iw_c = (uv.get("ibwide") or {}) if uv else {}
-        _iwpk = (_iw_c.get("picks") or []) if (_IW_EVAL and _iw_c.get("status") == "買い") else []   # v208: I案2着広げ（検証中）
+        _iwpk = (_iw_c.get("picks") or []) if (_IW_EVAL and _iw_c.get("status") == "買い" and (_IW_LIVE or not _IW_HIDE_BUY)) else []   # v208: I案2着広げ（v254: 検証中は買い目に出さない）
         _kv_c = (uv.get("kplan") or {}) if uv else {}
         _kpk = (_kv_c.get("picks") or []) if (_K_LIVE and _kv_c.get("status") == "買い") else []   # v147: K案
         _ib_c = (uv.get("ibplan") or {}) if uv else {}
@@ -9330,7 +9336,7 @@ def _final_page_build():
                 _bx += _lane_line(uv) + _lane_real_line(uv) + _fav_line(r, plain=True)   # 藤田「進入は必要・オッズが荒れてるかどうかも」
                 # v250(藤田): 並び＝希少・波乱の目BOX／波乱の目・拡張版／O案／M案3点版／E案／P案3BOX／I案2着広げ
                 _bx += (_rarebox_line(uv, r) + (_o_line(uv, r) if _O_LIVE else "") + _m_line(uv) + _form_line(uv)
-                        + (_p_line(uv) if _P_EVAL else "") + (_iw_line(uv) if _IW_EVAL else "")
+                        + (_p_line(uv) if _P_EVAL else "") + (_iw_line(uv) if (_IW_EVAL and (_IW_LIVE or not _IW_HIDE_BUY)) else "")
                         + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
                         + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "")
                         + (_k_line(uv) if _K_LIVE else "") + (_l_line(uv) if _L_LIVE else "")
