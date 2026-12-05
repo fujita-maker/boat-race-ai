@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v253(2026-12-05 藤田「これをO案にして買い目の検証中にして　今のO案は買い目に出さない」): O案を「荒れやすい崩れレース（1号艇の勝率3位以下・市場の1号艇1着40%未満・A級3人以上のうち2つ以上）×3連単BOX上位5個×締切約5分前200〜500倍の目」に作り替えて検証中（お金に数えない）。旧O案は出さない。
 # v252(2026-12-02 藤田「1点1,000円の均等配分 目印あり×10倍以上 で進めて」): O案は「目印」があるレースだけ買い、9点のうち10倍以上を買う。
 #   目印＝展示で1号艇1位 か 判定時→決定時に市場の1号艇1着率が+1pt超（1号艇が買われた）。目印なしは見送り（9点は skip_picks に紙の数字で残す）。
 # v251(2026-12-02 藤田「P案とI案2着広げも実弾にして main に上げてよい」): P案3BOX（大荒れ狙い）・I案2着広げを実弾に（_P_LIVE・_IW_LIVE）。
@@ -3337,8 +3338,83 @@ _O_V252 = True
 _O_MK_DP = 0.01
 if _O_V252:
     _O_ODDS_MIN = 10.0
+# ============ v253(2026-12-05 藤田「これをO案にして買い目の検証中にして　今のO案は買い目に出さない」) ============
+#   O案を「荒れやすい崩れレース × 3連単BOX上位5個 × 締切約5分前200〜500倍の目だけ」に作り替え、検証中（お金に数えない）にする。
+#   旧O案（市場1号艇1着35〜45%×1号艇頭・目印×10倍以上）は買い目に出さない（_O_V253=False で v252 に戻る）。
+#   対象: 展示進入が枠なり崩れ・1号艇1コース（今までのO案の候補と同じ）のうち、次の3つのうち2つ以上＝荒れやすい
+#     ①1号艇の全国勝率が6艇中3位以下（同率は1号艇を上）②締切約5分前の市場の1号艇1着率40%未満 ③A級（A1・A2）3人以上
+#   買い目: 3艇BOX20通りのうち、締切約5分前に200〜500倍の目だけを数え、その目の市場確率（1/オッズ）の合計が大きい順に5個。
+#     その5個のBOXの200〜500倍の目を全部・1点1,000円（平均約18点）。
+#   検証（11/12〜12/04・崩れレースの荒れやすい202R・公式の最終オッズ・[[boat-race-araru-box-200-500-1205]]）:
+#     的中16 回収158.0% 大穴1本抜き124.5% 3本抜き93.5% 前半(11/12〜21)235.9% 後半(11/22〜)113.9%。
+#     BOX1個78%／3個133%／5個158%／10個142%／帯の目全部136%。同じ帯を全レースで買うと65.8%（崩れレースでだけ効く見立て）。
+#   ⚠ 荒れやすい条件・帯・BOX数は同じデータで選んだ。実力は見出しより低い前提。100Rで3本抜き90%未満なら止める。
+_O_V253 = True
+_O_AR_LO, _O_AR_HI = 200.0, 500.0
+_O_AR_NBOX = 5
+_O_AR_P1 = 0.40
+_O_AR_NAT_RANK = 3
+_O_AR_NA = 3
+if _O_V253:
+    _O_KENSHO = True
 _O_COLOR = "#00796b"          # 青緑
 _O_BG = "#e8f5f2"
+
+
+def _o_ar_card(rc):
+    """v253: (1号艇の全国勝率の順位, A級の人数)。取れなければ (None, None)。"""
+    try:
+        bs = extract_boats(rc) or []
+        nat = {}; na = 0
+        for b in bs:
+            f = int(b.get("frame"))
+            nat[f] = float(b.get("nat") or 0)
+            if str(b.get("cls") or "") in ("A1", "A2"):
+                na += 1
+        if 1 not in nat or len(nat) < 6:
+            return None, None
+        rk = 1 + sum(1 for f, v in nat.items() if f != 1 and v > nat[1])
+        return rk, na
+    except Exception:
+        return None, None
+
+
+def _o_ar_picks(odds_map):
+    """v253: 3艇BOXのうち200〜500倍の目の市場確率の合計が大きい順に5個 → その帯の目を全部。(picks, boxes)。"""
+    od = {}
+    for k, v in (odds_map or {}).items():
+        o = _fnum(v)
+        if o and o > 0 and len(str(k).split("-")) == 3:
+            od[str(k)] = o
+    L = []
+    for s in itertools.combinations("123456", 3):
+        inb = ["-".join(p) for p in itertools.permutations(s)]
+        inb = [c for c in inb if c in od and _O_AR_LO <= od[c] < _O_AR_HI]
+        if inb:
+            L.append(("".join(s), inb, sum(1.0 / od[c] for c in inb)))
+    L.sort(key=lambda z: -z[2])
+    L = L[:_O_AR_NBOX]
+    seen = set(); out = []
+    for _s, inb, _p in L:
+        for c in inb:
+            if c not in seen:
+                seen.add(c)
+                out.append({"combo": c, "odds": od[c], "stake": _O_UNIT})
+    out.sort(key=lambda p: p["odds"])
+    return out, [z[0] for z in L]
+
+
+def _o_ar_judge(ov, p1):
+    """v253: 荒れやすい条件の数と中身。(数, 文字)。"""
+    n = 0; why = []
+    rk = ov.get("nat1rank"); na = ov.get("nA")
+    if rk is not None and int(rk) >= _O_AR_NAT_RANK:
+        n += 1; why.append("1号艇の勝率%d位" % int(rk))
+    if p1 is not None and p1 < _O_AR_P1:
+        n += 1; why.append("市場の1号艇1着%.0f%%" % (p1 * 100))
+    if na is not None and int(na) >= _O_AR_NA:
+        n += 1; why.append("A級%d人" % int(na))
+    return n, "・".join(why)
 
 
 def _o_mkt(odds_map):
@@ -3389,6 +3465,18 @@ def _o_start(lane, odds_map, rc=None):
         return {}
     m = _o_mkt(odds_map)
     out = {"status": "候補", "lane": txt, "p1_0": (round(m[0]["1"], 4) if m else None)}
+    if _O_V253:   # v253: 荒れやすい崩れレース×BOX上位5個×200〜500倍
+        out["v253"] = 1
+        rk, na = _o_ar_card(rc) if rc is not None else (None, None)
+        out["nat1rank"] = rk; out["nA"] = na
+        if m:
+            try:
+                n, why = _o_ar_judge(out, m[0]["1"])
+                pk0, bx0 = _o_ar_picks(odds_map)
+                out.update(pre=("買い" if (n >= 2 and pk0) else "見送り"), picks0=pk0, boxes0=bx0, ar_n0=n)
+            except Exception:
+                pass
+        return out
     if _O_V252 and rc is not None:
         try:
             rk, _c1 = _p_ex1_cls1(rc)
@@ -3418,6 +3506,21 @@ def _o_decide(ov, odds_now, now_s):
     p1, p3 = m
     x = p1.get("1", 0.0)
     ov["p1"] = round(x, 4)
+    if _O_V253 and ov.get("v253"):
+        n, why = _o_ar_judge(ov, x)
+        ov["ar_n"] = n
+        if n < 2:
+            ov.update(status="見送り", reason="荒れやすい条件が%d/3（%s）・2つ以上で買う" % (n, why or "なし"))
+            return ov
+        picks, bx = _o_ar_picks(odds_now)
+        ov["boxes"] = bx
+        if not picks:
+            ov.update(status="見送り", reason="荒れやすい（%s）が、%g〜%g倍の目が無い" % (why, _O_AR_LO, _O_AR_HI))
+            return ov
+        ov.update(status="買い", picks=picks,
+                  reason="進入崩れ・荒れやすい（%s）→ 3連単BOX %s の%g〜%g倍の目%d点"
+                         % (why, "・".join("{%s}" % "・".join(b) for b in bx), _O_AR_LO, _O_AR_HI, len(picks)))
+        return ov
     picks, oth = _o_combos(odds_now, p3)
     ov["order"] = oth
     ov["all9"] = [p["combo"] for p in picks]   # 参考: 絞る前の9点
@@ -3506,7 +3609,7 @@ def _o_pre_html(ov, win_combo=None, pay=None):
     if stt == "買い":
         if set(p.get("combo") for p in ov.get("picks") or []) == set(p.get("combo") for p in ov["picks0"]):
             return ""
-        head = "買い見込みの9点（判定時・決定で入れ替わった）"
+        head = "買い見込みの%s（判定時・決定で入れ替わった）" % ("目" if ov.get("v253") else "9点")
     elif stt == "見送り":
         head = "<b>見込みは買い → 決定は見送り</b>（実弾外）"
     else:
@@ -3530,6 +3633,11 @@ def _o_line(uv, r=None):
     _w = (r or {}).get("win_combo") if (r or {}).get("status") == "settled" else None
     _pre = _o_pre_html(ov, _w, (r or {}).get("payout"))
     lab = '<b style="color:%s">O案</b>' % _O_COLOR
+    if stt == "候補" and ov.get("v253"):
+        return ('<div class="tsub" style="margin-top:2px">%s（検証中） 候補（進入崩れ %s・1号艇1コース → 締切約5分前に「荒れやすい」2つ以上なら'
+                '3連単BOX上位%d個の%g〜%g倍の目%s）</div>'
+                % (lab, ov.get("lane", ""), _O_AR_NBOX, _O_AR_LO, _O_AR_HI,
+                   ("・今の見込み %s %d点" % (ov.get("pre", ""), len(ov.get("picks0") or []))) if ov.get("pre") else ""))
     if stt == "候補":
         return ('<div class="tsub" style="margin-top:2px">%s 候補（進入崩れ %s・1号艇1コース → 締切%g〜%g分前のオッズで市場の1号艇1着率が%d〜%d%%%sなら1号艇頭9点%s）</div>'
                 % (lab, ov.get("lane", ""), _G_HI, _G_LO, int(_O_P1_LO * 100), int(_O_P1_HI * 100),
@@ -3539,6 +3647,10 @@ def _o_line(uv, r=None):
         if str(ov.get("hit", "")) != "":
             tail = ('　<span class="res-hit">的中（払戻%s円）</span>' % f"{int(_fnum(ov.get('ret'))):,}"
                     if str(ov.get("hit")) == "1" else '　<span class="res-miss">不的中</span>')
+        if ov.get("v253"):
+            return ('<div class="tsub" style="margin-top:2px">%s <b style="color:#1c7a38">決定：買い（検証中・金額に数えない）</b>　BOX %s　%s　%d点×%s円%s</div>'
+                    % (lab, "・".join("{%s}" % "・".join(b) for b in ov.get("boxes") or []), _j_fmt(ov.get("picks")),
+                       len(ov.get("picks") or []), f"{_O_UNIT:,}", tail)) + _pre
         return ('<div class="tsub" style="margin-top:2px">%s <b style="color:#1c7a38">決定：買い</b>　%s　%d点×%s円%s</div>'
                 % (lab, _j_fmt(ov.get("picks")), len(ov.get("picks") or []), f"{_O_UNIT:,}", tail)) + _pre
     return ('<div class="tsub" style="margin-top:2px">%s 見送り<span style="color:#8a97a5">（%s）</span></div>' % (lab, ov.get("reason", ""))) + _pre
@@ -3554,6 +3666,14 @@ def _push_o_pre(hd, jcd, rno, closed_hm, ov, mins_left=None):
     _push_sent.add(k)
     pk = ov.get("picks0") or []
     place = "%s%sR" % (_VEN.get(int(jcd), str(jcd)), rno)
+    if ov.get("v253"):
+        lines = ["進入崩れ（%s）・荒れやすい%d/3 → 買い見込み（検証中）" % (ov.get("lane", ""), int(ov.get("ar_n0") or 0)),
+                 "3連単BOX %s の%g〜%g倍の目 %d点（1点1,000円）" % ("・".join("{%s}" % "・".join(b) for b in ov.get("boxes0") or []), _O_AR_LO, _O_AR_HI, len(pk))]
+        lines += ["%s（%g倍）" % (p.get("combo"), _fnum(p.get("odds"))) for p in pk]
+        lines.append("⚠ 検証中＝実際の金額には数えない。確定は締切約5分前　締切 %s%s"
+                     % (closed_hm, ("（あと約%d分）" % max(1, int(mins_left))) if mins_left is not None else ""))
+        _push_async("🟩 O案（検証中） 買い見込み　%s（締切%s）" % (place, closed_hm), "\n".join(lines), ["green_square"], key=k)
+        return
     lines = ["進入崩れ（%s）・1号艇1コース・今の1号艇1着率%.0f%%（35〜45%%）→ 買い見込み" % (ov.get("lane", ""), _fnum(ov.get("p1_0")) * 100)]
     lines += ["3連単 %s（%s倍）" % (p.get("combo"), ("%g" % _fnum(p.get("odds"))) if p.get("odds") else "—") for p in pk]
     lines.append("確定は締切約5分前（オッズが動くと見送りに変わることあり）　締切 %s%s"
@@ -3633,7 +3753,11 @@ def _push_o(hd, jcd, rno, closed_hm, ov, mins_left=None):
     _push_sent.add(k)
     pk = ov.get("picks") or []
     place = "%s%sR" % (_VEN.get(int(jcd), str(jcd)), rno)
-    lines = ["進入崩れ（%s）・1号艇1コース → 1号艇頭%d点" % (ov.get("lane", ""), len(pk))]
+    if ov.get("v253"):
+        lines = ["進入崩れ（%s）・荒れやすい%d/3 → 3連単BOX %s の%g〜%g倍の目%d点"
+                 % (ov.get("lane", ""), int(ov.get("ar_n") or 0), "・".join("{%s}" % "・".join(b) for b in ov.get("boxes") or []), _O_AR_LO, _O_AR_HI, len(pk))]
+    else:
+        lines = ["進入崩れ（%s）・1号艇1コース → 1号艇頭%d点" % (ov.get("lane", ""), len(pk))]
     lines += ["3連単 %s（%s倍）" % (p.get("combo"), ("%g" % _fnum(p.get("odds"))) if p.get("odds") else "—") for p in pk]
     lines.append(("合計 %s円（⚠ 検証中＝実際の金額には数えない）　締切 %s%s" if _O_KENSHO else "合計 %s円　締切 %s%s") % (f"{len(pk) * _O_UNIT:,}", closed_hm,
                                           ("（あと約%d分）" % max(1, int(mins_left))) if mins_left is not None else ""))
@@ -7633,7 +7757,7 @@ def _final_page_build():
         buy = hits = bset = skip = 0; stake = 0.0; ret = 0.0
         for r, u in uv_today:
             ov = (u or {}).get("oplan") or {}
-            if not ov:
+            if not ov or (_O_V253 and not ov.get("v253")):   # v253: 新しいO案だけ数える
                 continue
             if ov.get("status") != "買い":
                 if ov.get("status") == "見送り":
@@ -8599,10 +8723,14 @@ def _final_page_build():
                           % (_G_HI, _G_LO, _J_ODDS_MAX, f"{_J_UNIT:,}"),
                           _jplan_stats(), live=True, color=_J_COLOR, plan="J") if _J_LIVE else "")
                # v206: O案＝進入崩れ×1号艇1コース×市場の1号艇1着率35〜45%で、1号艇頭9点
+               + (_uv_row("&#129001; O案（検証中・v253〜）：展示進入が<b>枠なり崩れ</b>で1号艇は1コースのレースのうち、<b>荒れやすい</b>（①1号艇の全国勝率3位以下 ②締切約5分前の市場の1号艇1着40%%未満 ③A級3人以上 のうち2つ以上）なら、"
+                          "<b>3連単BOX上位%d個の締切約5分前%g〜%g倍の目を全部</b>（1点×%s円・金額には数えない／11/12〜12/04の崩れレース202Rで回収158.0%%・大穴3本抜き93.5%%・後半113.9%%。同じデータで選んだので実力は低めと見る）"
+                          % (_O_AR_NBOX, _O_AR_LO, _O_AR_HI, f"{_O_UNIT:,}"),
+                          _oplan_stats(), live=False, color=_O_COLOR, plan="O") if (_O_LIVE and _O_V253) else "")
                + (_uv_row("&#129001; O案：展示進入が<b>枠なり崩れ</b>で1号艇は1コースに残ったレースで、締切%g〜%g分前のオッズから出した市場の1号艇1着率が%d〜%d%%なら"
                           "<b>1号艇頭 → 2着 市場上位3艇・3着 市場上位4艇</b>の3連単9点%s（1点×%s円・v206〜／実践9/23〜11/11の5分前オッズで182R・的中46.7%%・回収122.6%%・大穴3本抜き109.0%%。実力は100〜110%%程度と見る）"
                           % (_G_HI, _G_LO, int(_O_P1_LO * 100), int(_O_P1_HI * 100), (("のうち<b>%g倍以上</b>だけ（v252〜）。<b>目印（展示で1号艇1位か、判定時→決定時に1号艇が+1pt超買われた）があるレースだけ</b>買う" if _O_V252 else "のうち<b>%g倍以上</b>だけ（v238〜）") % _O_ODDS_MIN if _O_ODDS_MIN > 0 else ""), f"{_O_UNIT:,}"),
-                          _oplan_stats(), live=(not _O_KENSHO), color=_O_COLOR, plan="O") if _O_LIVE else "")
+                          _oplan_stats(), live=(not _O_KENSHO), color=_O_COLOR, plan="O") if (_O_LIVE and not _O_V253) else "")
                # v251: P案3BOX（大荒れ狙い）・I案2着広げを実弾に
                + (_uv_row("&#129002; %s：%s（1点×%s円・v251から実弾）" % (_P_FULL, _P_RULE, f"{_P_UNIT:,}"),
                           _pplan_stats(), live=True, color=_P_COLOR, plan="P") if (_P_EVAL and _P_LIVE) else "")
@@ -10397,6 +10525,8 @@ def _final_page_build():
             except Exception:
                 continue
             ov = u.get("oplan") or {}
+            if _O_V253 and not ov.get("v253"):   # v253: 新しいO案だけ数える（旧O案は止めた）
+                continue
             if ov.get("status") == "買い" and ov.get("picks") and str(ov.get("hit", "")) != "":
                 out.append((sum(fnum(p.get("stake")) for p in ov["picks"]), fnum(ov.get("ret"))))
         return out
@@ -10484,7 +10614,10 @@ def _final_page_build():
                 u = json.loads(r.get("uv_json") or "{}")
             except Exception:
                 continue
-            rr = _o_pre_res(u.get("oplan") or {}, r.get("win_combo"), r.get("payout"))
+            _ovx = u.get("oplan") or {}
+            if _O_V253 and not _ovx.get("v253"):
+                continue
+            rr = _o_pre_res(_ovx, r.get("win_combo"), r.get("payout"))
             if rr:
                 out.append((rr[0], float(rr[2])))
         return out
@@ -10774,9 +10907,9 @@ def _final_page_build():
                  ("&#127775; 波乱の目 ≤10%（全該当・参考）", (lambda: _rare_pairs_all("rare", False))),
                  ("&#127775; 波乱の目 ≤20%（全該当・参考）", (lambda: _rare_pairs_all("rare20", False))),
                  ("&#128311; J案 A・Bなし×1号艇頭%g倍未満（v146〜11/12・v217で終了）" % _J_ODDS_MAX, _jplan_pairs_all),
-                 (("&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）" if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
-                 ("&#129001; O案を買い見込みの通知で買った場合（判定時の9点・参考・v235b）", _oplan_pre_pairs_all),
-                 ("&#129001; O案の見送り側 市場1号艇1着30〜50%帯（紙の数字・参考）", _oplan_paper_pairs_all),
+                 ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
+                 (("&#129001; O案を買い見込みの通知で買った場合（判定時のBOX・参考）" if _O_V253 else "&#129001; O案を買い見込みの通知で買った場合（判定時の9点・参考・v235b）"), _oplan_pre_pairs_all),
+                 ("&#129001; O案の見送り側 市場1号艇1着30〜50%帯（紙の数字・参考・v252まで）", _oplan_paper_pairs_all),
                 ((("&#129002; P案3BOX（大荒れ狙い・" + ("実弾" if _P_LIVE else "検証中") + "）5艇以上崩れ×展示1号艇1〜3位×{1・2・4}{1・4・6}{3・4・5番手}・20倍未満切り（v236〜・お金には数えない）" if _P_V236
                    else "&#129002; P案3BOX版（検証中）5艇以上崩れ×{1・2・4}{1・4・6}{3・4・5番手}・20倍未満切り（v219〜・お金には数えない）") if _P_V224
                    else "&#129002; P案（検証中）5艇以上崩れ×{1・2・4番手}BOX・20倍未満切り（v218の決まりで数え直し・お金には数えない）"), _pplan_pairs_all),
@@ -11492,7 +11625,7 @@ def _final_page_build():
                 trow.append({"label": "P案3BOX 展示1号艇4位以下（記録のみ）：同じ3BOX・20倍未満切り", "s": _psub_stats("rec4"), "color": "#8a97a5", "plan": "P4"})
                 trow.append({"label": "P案2頭流し×1号艇B級（記録のみ）：3着内順1・2番手→1〜4番手→1〜4番手・20倍未満切り", "s": _psub_stats("nag"), "color": _PN_COLOR, "plan": "PN"})
         if _O_LIVE and _O_KENSHO:   # v215: O案（検証中）も④の表にだけ
-            trow.append({"label": "O案（検証中）：進入崩れ×1号艇頭9点（金額は数えない）", "s": _oplan_stats(), "color": _O_COLOR, "plan": "O"})
+            trow.append({"label": ("O案（検証中）：荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（金額は数えない）" if _O_V253 else "O案（検証中）：進入崩れ×1号艇頭9点（金額は数えない）"), "s": _oplan_stats(), "color": _O_COLOR, "plan": "O"})
         if _A_IN_TABLE and not _A_LIVE and not any(x["plan"] == "A" for x in trow):   # v222（v228: ④の表から外す）: A案（記録のみ）も④の表にだけ（お金には数えない）
             trow.append({"label": "A案（記録のみ）：安定型 keyp≥10%・もし買っていたら（金額は数えない）", "s": uv_stable_rec, "color": "#5c6b7a", "plan": "A"})
         if _IW_EVAL and not _IW_LIVE:   # v208: I案2着広げ（検証中）も④の表にだけ（v251: 実弾なら実弾行から出る）
@@ -13895,6 +14028,14 @@ def tri_judge_cycle():
                                     _ov = dict(_ov, ex1=_rko)
                         except Exception as _oe3:
                             print("[O案 ex1]", _oe3, flush=True)
+                    if _O_V253 and _ov.get("v253") and (_ov.get("nat1rank") is None or _ov.get("nA") is None):
+                        try:   # v253: 判定時に出走表が読めなかったら、決定時に取り直す
+                            _rco = find_race(fetch_openapi(hd), int(r["jcd"]), int(r["rno"]))
+                            if _rco:
+                                _rk3, _na3 = _o_ar_card(_rco)
+                                _ov = dict(_ov, nat1rank=_rk3, nA=_na3)
+                        except Exception as _oe4:
+                            print("[O案 v253 card]", _oe4, flush=True)
                     try:
                         _ov = _o_decide(_ov, _om, _now_s)
                     except Exception as _oe:
