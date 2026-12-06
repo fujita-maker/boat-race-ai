@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v258(2026-12-06 藤田「これも記録だけにして」): P案3BOX 展示1号艇4位／P案2頭流し×1号艇B級／O案（検証中）／I案2着広げ（検証中）を④実弾の案 成績表から外し記録のみにする（_V258_REC=True）。O案は買い目・黄色い枠・①・通知にも出さない（判定・決定・台帳の記録は続ける）。
 # v257(2026-12-06 藤田「波乱の目　希少の目を今日買い目などを変更したが前のルールに戻して」「今日買い目に出たものはなかった事にシステムには表記して」): v255を止めて波乱BOX（希少・拡張版）を前のルール（展示1号艇4位以下×A級勝負×1〜9R×4艇確率50%・2連単BOX6点＋3連単BOX24点）に戻す。v255で判定した12/6の行は「取り消し（買っていない扱い）」にして金額・成績・通知に数えない（台帳は書き換えない）。
 # v256b(2026-12-06): S案のモデル・初期状態を smodel/ に移す（Render の /app/data はディスクが重なりリポジトリの data/ が見えないため）。
 # v256(2026-12-06 藤田「これを実践で試す　買い目に出して」): S案（AIモデル・荒れ型A級1人）を実弾で追加。モデルの1号艇1着確率≤30%×A級1人×モデル1位の1着確率≤40%→モデル上位3点の3連単・1点1,000円。s_model.py／data/s_model.json.gz／data/s_state.json.gz。状態確認 /api/splan/status。
@@ -3857,7 +3858,7 @@ def _o_line(uv, r=None):
 
 def _push_o_pre(hd, jcd, rno, closed_hm, ov, mins_left=None):
     """v211: O案の「買い見込み」を判定時（締切約10〜13分前）に1回だけ通知。確定は締切約5分前の通知。"""
-    if not _PUSH_TOPIC or not _O_LIVE or (ov or {}).get("status") != "候補" or (ov or {}).get("pre") != "買い":
+    if not _PUSH_TOPIC or not _O_LIVE or _V258_REC or (ov or {}).get("status") != "候補" or (ov or {}).get("pre") != "買い":
         return
     k = (hd, str(jcd), str(rno), "O0")
     if k in _push_sent:
@@ -3882,7 +3883,7 @@ def _push_o_pre(hd, jcd, rno, closed_hm, ov, mins_left=None):
 
 def _push_o_cancel(hd, jcd, rno, closed_hm, ov):
     """v235b: 「買い見込み」を通知したレースが、締切約5分前の決定で見送りになったら1回だけ取り消しを通知。"""
-    if not _PUSH_TOPIC or not _O_LIVE or not _O_PRE_SHOW or (ov or {}).get("status") != "見送り" or (ov or {}).get("pre") != "買い":
+    if not _PUSH_TOPIC or not _O_LIVE or _V258_REC or not _O_PRE_SHOW or (ov or {}).get("status") != "見送り" or (ov or {}).get("pre") != "買い":
         return
     if (hd, str(jcd), str(rno), "O0") not in _push_sent:
         return   # 見込みを通知していないレースには送らない
@@ -3944,7 +3945,7 @@ def _push_iw(hd, jcd, rno, closed_hm, v, mins_left=None):
 
 def _push_o(hd, jcd, rno, closed_hm, ov, mins_left=None):
     """v206: O案の買いが決まった瞬間(締切約4〜6分前)に1回だけ通知。"""
-    if not _PUSH_TOPIC or not _O_LIVE or (ov or {}).get("status") != "買い":
+    if not _PUSH_TOPIC or not _O_LIVE or _V258_REC or (ov or {}).get("status") != "買い":
         return
     k = (hd, str(jcd), str(rno), "O")
     if k in _push_sent:
@@ -4023,6 +4024,7 @@ _IW_LIVE = True
 #   検証（[[boat-race-iplan-atama-1205]]）: 19R 93.4%（頭1号艇12R 147.9%／頭1号艇以外7R 0%）。I案（新I案）は v228 から記録のみのまま。
 _IW_LIVE = False
 _IW_HIDE_BUY = True
+_V258_REC = True   # v258: P4・PN・O案・I案2着広げは記録のみ（④の表・買い目・通知に出さない）
 _P_TAG = "" if _P_LIVE else "（検証中）"
 _P_NAME = "P案3BOX版" if _P_V224 else "P案"   # v224: 画面・通知での名前
 _P_FULL = _P_NAME + _P_TAG                     # 例「P案3BOX版（検証中）」
@@ -9350,7 +9352,7 @@ def _final_page_build():
         _sv_c = (uv.get("splan") or {}) if uv else {}
         _spk = (_sv_c.get("picks") or []) if (_S_LIVE and _sv_c.get("status") == "買い") else []   # v256: S案
         _ov_c = (uv.get("oplan") or {}) if uv else {}
-        _opk = (_ov_c.get("picks") or []) if (_O_LIVE and _ov_c.get("status") == "買い") else []   # v206: O案
+        _opk = (_ov_c.get("picks") or []) if (_O_LIVE and not _V258_REC and _ov_c.get("status") == "買い") else []   # v206: O案（v258: 記録のみ）
         _pv_c = (uv.get("pplan") or {}) if uv else {}
         _ppk = (_pv_c.get("picks") or []) if (_P_EVAL and _pv_c.get("status") == "買い") else []   # v207: P案（検証中）
         _iw_c = (uv.get("ibwide") or {}) if uv else {}
@@ -9629,7 +9631,7 @@ def _final_page_build():
                 _bx = ((badge + inner) if (_A_LIVE or _B_LIVE) else "")
                 _bx += _lane_line(uv) + _lane_real_line(uv) + _fav_line(r, plain=True)   # 藤田「進入は必要・オッズが荒れてるかどうかも」
                 # v250(藤田): 並び＝希少・波乱の目BOX／波乱の目・拡張版／O案／M案3点版／E案／P案3BOX／I案2着広げ
-                _bx += (_rarebox_line(uv, r) + (_o_line(uv, r) if _O_LIVE else "") + _m_line(uv) + _form_line(uv)
+                _bx += (_rarebox_line(uv, r) + (_o_line(uv, r) if (_O_LIVE and not _V258_REC) else "") + _m_line(uv) + _form_line(uv)
                         + (_p_line(uv) if _P_EVAL else "") + (_iw_line(uv) if (_IW_EVAL and (_IW_LIVE or not _IW_HIDE_BUY)) else "")
                         + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
                         + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "") + (_s_line(uv) if _S_LIVE else "")
@@ -11747,7 +11749,7 @@ def _final_page_build():
         for r, u in uv_today:
             if r.get("status") == "settled" or not u:
                 continue
-            for key, nm, col, ok in (("jplan", "J案", _J_COLOR, _J_LIVE), ("oplan", ("O案（検証中）" if _O_KENSHO else "O案"), _O_COLOR, _O_LIVE), ("kplan", "K案", _K_COLOR, _K_LIVE),
+            for key, nm, col, ok in (("jplan", "J案", _J_COLOR, _J_LIVE), ("oplan", ("O案（検証中）" if _O_KENSHO else "O案"), _O_COLOR, _O_LIVE and not _V258_REC), ("kplan", "K案", _K_COLOR, _K_LIVE),
                                      ("lplan", "L案", _L_COLOR, _L_LIVE), ("pplan", _P_FULL, _P_COLOR, _P_EVAL)):   # G案の候補はほぼ全レースに付くので出さない(買いが決まれば①に出る)
                 v = u.get(key) or {}
                 if key == "pplan" and not _P_LIVE and ok and v.get("status") == "買い" and _dash_mins(r.get("closed_at")) > 0:
@@ -11945,14 +11947,14 @@ def _final_page_build():
                                    else "P案（検証中）：5艇以上崩れ×{1・2・4番手}BOX・20倍未満切り（金額は数えない）"), "s": _pplan_stats(), "color": _P_COLOR, "plan": "P"})
             if _P_BOX3_ON:   # v219
                 trow.append({"label": "P案3BOX版（記録のみ）：{1・2・4}{1・4・6}{3・4・5番手}・20倍未満切り", "s": _pplan3_stats(), "color": _P_COLOR, "plan": "P3"})
-            if _P_V236:   # v236: 記録だけの2本
+            if _P_V236 and not _V258_REC:   # v236: 記録だけの2本（v258: ④から外す）
                 trow.append({"label": "P案3BOX 展示1号艇4位以下（記録のみ）：同じ3BOX・20倍未満切り", "s": _psub_stats("rec4"), "color": "#8a97a5", "plan": "P4"})
                 trow.append({"label": "P案2頭流し×1号艇B級（記録のみ）：3着内順1・2番手→1〜4番手→1〜4番手・20倍未満切り", "s": _psub_stats("nag"), "color": _PN_COLOR, "plan": "PN"})
-        if _O_LIVE and _O_KENSHO:   # v215: O案（検証中）も④の表にだけ
+        if _O_LIVE and _O_KENSHO and not _V258_REC:   # v215: O案（検証中）も④の表にだけ（v258: 外す）
             trow.append({"label": ("O案（検証中）：荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（金額は数えない）" if _O_V253 else "O案（検証中）：進入崩れ×1号艇頭9点（金額は数えない）"), "s": _oplan_stats(), "color": _O_COLOR, "plan": "O"})
         if _A_IN_TABLE and not _A_LIVE and not any(x["plan"] == "A" for x in trow):   # v222（v228: ④の表から外す）: A案（記録のみ）も④の表にだけ（お金には数えない）
             trow.append({"label": "A案（記録のみ）：安定型 keyp≥10%・もし買っていたら（金額は数えない）", "s": uv_stable_rec, "color": "#5c6b7a", "plan": "A"})
-        if _IW_EVAL and not _IW_LIVE:   # v208: I案2着広げ（検証中）も④の表にだけ（v251: 実弾なら実弾行から出る）
+        if _IW_EVAL and not _IW_LIVE and not _V258_REC:   # v208: I案2着広げ（検証中）も④の表にだけ（v251: 実弾なら実弾行から出る）
             trow.append({"label": "I案2着広げ（検証中）：頭固定×2・3着BOX 6点（金額は数えない）", "s": _iwplan_stats(), "color": _IW_COLOR, "plan": "IW"})
         for d in trow:
             s_ = d["s"]; nm, sub = _dash_short(d["label"]); cu = _dash_cum(d["plan"])
