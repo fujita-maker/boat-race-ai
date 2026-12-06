@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v255(2026-12-06 藤田「じゃあこれを実践で試す　波乱の目をこれにして買い目にして」): 波乱BOX（実弾）を作り替え。波乱の目のうち「判定時オッズの市場1号艇1着≤30%」かつ「展示で1号艇3位以下」だけ買い、買い目は「ズレ上位4艇（新モデル1着率÷市場1着率が大きい4艇）の3連単BOX24点」。2連単BOXは買わない。A級勝負・1〜9R・4艇確率50%・展示4位以下の条件は外す。
 # v254(2026-12-05 藤田「I案も検証中にして買い目に出さないで」): I案2着広げを検証中に戻し（_IW_LIVE=False）、買い目の表・黄色い枠に出さない（_IW_HIDE_BUY）。④の表と記録は続ける。I案（新I案）は記録のみのまま。
 # v253(2026-12-05 藤田「これをO案にして買い目の検証中にして　今のO案は買い目に出さない」): O案を「荒れやすい崩れレース（1号艇の勝率3位以下・市場の1号艇1着40%未満・A級3人以上のうち2つ以上）×3連単BOX上位5個×締切約5分前200〜500倍の目」に作り替えて検証中（お金に数えない）。旧O案は出さない。
 # v252(2026-12-02 藤田「1点1,000円の均等配分 目印あり×10倍以上 で進めて」): O案は「目印」があるレースだけ買い、9点のうち10倍以上を買う。
@@ -4275,6 +4276,64 @@ def _rbox_cut(rr, tri_map, ex_map=None):
         return rr
     except Exception as _e:
         print("[v209 rbox cut]", _e, flush=True)
+        return rr
+
+
+# ============ v255(2026-12-06 藤田「波乱の目をこれにして買い目にして」) ============
+#   波乱BOX（実弾）の新ルール。判定時（締切約10〜13分前）の3連単オッズを使う。
+#     買う条件: 波乱の目（≤20%）× 展示で1号艇3位以下（ex_skip False）× 市場の1号艇1着確率≤30%
+#               （3連単120点の1/オッズを合計1に直し、1号艇が頭の組を足した値）
+#     買い目  : 新モデル（pw2）1着率 ÷ 市場1着率 が大きい順に4艇 → 3連単BOX 24点・1点1,000円。2連単BOXは買わない。
+#   検証（[[boat-race-haran-zure4-shibori-1206]]・10/29〜12/5・pw2あり48R・最終オッズ）:
+#     的中26（54%）回収169%・上位3本除く100%・収支+79.3万・最大落ち込み−21.5万・1日平均1.3R。
+#   ⚠ 48Rと少ない（実弾化の目安100R未満）。最初の3分の1は50%前後。同じ条件で今までのBOXだと50〜65%。
+#   v255より前に判定した行（v255キーなし）は今までのルールのまま。戻すときは _V255 = False。
+_V255 = True
+_V255_FROM = "20261206"
+_V255_P1_MAX = 0.30
+
+
+def _rbox_zure(rr, tri_map, pw2, hd=None):
+    """v255: 波乱BOXをズレ上位4艇のBOXに作り替え、買う条件(v255.ok)を付ける。"""
+    try:
+        if not _V255 or not rr or not rr.get("flag"):
+            return rr
+        if hd and str(hd) < _V255_FROM:
+            return rr
+        rr = dict(rr)
+        q = {}
+        for k, v in (tri_map or {}).items():
+            o = _fnum(v)
+            if o > 0 and str(k).count("-") == 2:
+                q[str(k)] = 1.0 / o
+        S = sum(q.values())
+        info = {"ok": False, "p1": None, "boats": None, "pw_ok": bool(pw2)}
+        if S and len(q) >= 100:
+            s1 = {b: 0.0 for b in range(1, 7)}
+            for k, v in q.items():
+                s1[int(k.split("-")[0])] += v / S
+            info["p1"] = round(s1[1], 4)
+            if pw2:
+                pw = {int(a): _fnum(b) for a, b in pw2.items()}
+                ratio = {b: pw.get(b, 0.0) / max(s1[b], 1e-3) for b in range(1, 7)}
+                boats = sorted(range(1, 7), key=lambda b: -ratio[b])[:4]
+                info["boats"] = boats
+                info["ratio"] = {str(b): round(ratio[b], 2) for b in range(1, 7)}
+                rr["box4_old"] = rr.get("box4")
+                rr["box2_old"] = rr.get("box2")
+                rr["box4"] = {"label": "3連単BOX(ズレ上位4艇・v255)", "type": "3連単", "boats": boats,
+                              "picks": [{"combo": f"{a}-{b}-{c}", "stake": _RARE_UNIT, "type": "3連単"}
+                                        for a in boats for b in boats for c in boats if len({a, b, c}) == 3]}
+                rr["box2"] = {"label": "2連単BOX（v255で買わない）", "type": "2連単", "boats": [], "picks": []}
+                info["ok"] = bool(rr.get("ex_skip") is False and s1[1] <= _V255_P1_MAX)
+        info["reason"] = ("買い" if info["ok"] else
+                          ("見送り（オッズ・新モデルが取れず）" if info["boats"] is None else
+                           ("見送り（展示で1号艇%s位）" % rr.get("ex_rank1") if rr.get("ex_skip") is not False else
+                            "見送り（市場の1号艇1着%.0f%%＞30%%）" % (info["p1"] * 100))))
+        rr["v255"] = info
+        return rr
+    except Exception as _e:
+        print("[v255 zure]", _e, flush=True)
         return rr
 
 
@@ -12855,7 +12914,10 @@ def _box_ex3_ng(rr, hd=None):
 def _box_ok(rr, hd=None, rno=None):
     """このレースの波乱BOXを買うか。v132より前の記録(ab無し)は当時どおり買い扱い。
     v145: hd(レース日 YYYYMMDD)が _BOX_ZONE_FROM 以降なら 👑A級勝負のときだけ買い。
-    v199: 10/29以降の10R〜12Rは買わない。"""
+    v199: 10/29以降の10R〜12Rは買わない。
+    v255: v255キーがある行（12/6〜の判定）は v255.ok だけで決める（ほかの条件は使わない）。"""
+    if _V255 and isinstance((rr or {}).get("v255"), dict):
+        return bool(rr["v255"].get("ok"))
     if _box_late(hd, rno):
         return False
     if _box_p4_ng(rr, hd):   # v210
@@ -12886,10 +12948,14 @@ def _rarebox_line(uv, r):
                 st, col = (("見送り（展示が取れず）" if (r or {}).get("status") == "settled" else "展示待ち"), "#8a97a5")
             elif rb.get("ex_skip"):
                 st, col = "見送り（展示で1号艇%s位）" % (rb.get("ex_rank1") or "上"), "#8a97a5"
+            elif isinstance(rb.get("v255"), dict) and not rb["v255"].get("ok"):   # v255
+                st, col = rb["v255"].get("reason") or "見送り", "#8a97a5"
             elif not (_RARE_BOX_LIVE and _box_ok(rb, hd, rno)):
                 st, col = "見送り（条件外＝記録のみ）", "#8a97a5"
             else:
                 st, col = "&#128994; 買い", "#1c7a38"
+            if isinstance(rb.get("v255"), dict) and rb["v255"].get("p1") is not None:   # v255
+                st += "（市場の1号艇1着%.0f%%）" % (rb["v255"]["p1"] * 100)
             bx = []
             for bk in ("box2", "box4"):
                 b = rb.get(bk) or {}
@@ -13829,6 +13895,8 @@ def tri_judge_cycle():
                         except Exception:
                             _exm20 = {}
                         _r20 = _rbox_cut(_r20, odds_map, _exm20)
+                    _pw2v = _pw2_rec(boats, hd, jcd, rno)   # v255: 1回だけ計算して記録とズレBOXに使う
+                    _r20 = _rbox_zure(_r20, odds_map, _pw2v, hd)
                     _mv0 = _midev_with_cap(rows, hd, boats, odds_map)
                     # v155: J・K・L案を判定時に決める
                     _now_s0 = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -13893,7 +13961,7 @@ def tri_judge_cycle():
                                           "fix1ex": fix1_pick(boats, odds_map, "ex"),
                                           # v173: 同じ場の今日それまでの1号艇1着（A案の見送り候補・記録のみ）
                                           "a_vrate": _a_vrate({}, [x for x in rows if x.get("date") == hd], {"jcd": jcd, "closed_at": closed.strftime("%H:%M")}),
-                                          "pw2": _pw2_rec(boats, hd, jcd, rno)},   # v202: 新モデルの1着確率（記録のみ）
+                                          "pw2": _pw2v},   # v202 / v255: 新モデルの1着確率（記録のみ）
                                          ensure_ascii=False)
                 except Exception:
                     uv_json = ""
@@ -14147,6 +14215,7 @@ def tri_judge_cycle():
                         except Exception:
                             _em9 = {}
                         _n20 = _rbox_cut(_n20, _om9, _em9)
+                        _n20 = _rbox_zure(_n20, _om9, _ur.get("pw2"), hd)   # v255
                     _n20["rejudge"] = now.strftime("%H:%M:%S")
                     _ur["rare20"] = _n20
                     _n10 = _rare_upset_pick(_rc9)
