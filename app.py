@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v256(2026-12-06 藤田「これを実践で試す　買い目に出して」): S案（AIモデル・荒れ型A級1人）を実弾で追加。モデルの1号艇1着確率≤30%×A級1人×モデル1位の1着確率≤40%→モデル上位3点の3連単・1点1,000円。s_model.py／data/s_model.json.gz／data/s_state.json.gz。状態確認 /api/splan/status。
 # v255(2026-12-06 藤田「じゃあこれを実践で試す　波乱の目をこれにして買い目にして」): 波乱BOX（実弾）を作り替え。波乱の目のうち「判定時オッズの市場1号艇1着≤30%」かつ「展示で1号艇3位以下」だけ買い、買い目は「ズレ上位4艇（新モデル1着率÷市場1着率が大きい4艇）の3連単BOX24点」。2連単BOXは買わない。A級勝負・1〜9R・4艇確率50%・展示4位以下の条件は外す。
 # v254(2026-12-05 藤田「I案も検証中にして買い目に出さないで」): I案2着広げを検証中に戻し（_IW_LIVE=False）、買い目の表・黄色い枠に出さない（_IW_HIDE_BUY）。④の表と記録は続ける。I案（新I案）は記録のみのまま。
 # v253(2026-12-05 藤田「これをO案にして買い目の検証中にして　今のO案は買い目に出さない」): O案を「荒れやすい崩れレース（1号艇の勝率3位以下・市場の1号艇1着40%未満・A級3人以上のうち2つ以上）×3連単BOX上位5個×締切約5分前200〜500倍の目」に作り替えて検証中（お金に数えない）。旧O案は出さない。
@@ -92,6 +93,7 @@ _requests_get_orig = requests.get
 # v244(2026-11-30 中継の無料枠に収めるため): 同じページを短い間に何度も中継へ取りに行かない。
 #   成功(200)した返事だけ、ページの種類ごとの秒数だけ使い回す（オッズ20秒・直前情報40秒・結果60秒・他30秒）。
 import threading as _thr_bj   # v244
+import threading
 _BJ_CACHE = {}
 _BJ_CACHE_LOCK = _thr_bj.Lock()
 _BJ_TTL = {"odds": 20, "beforeinfo": 40, "raceresult": 60}
@@ -3274,6 +3276,196 @@ def _j_line(uv):
         return ('<div class="tsub" style="margin-top:2px">%s <b style="color:#1c7a38">決定：買い</b>　%s　%d点×%s円%s</div>'
                 % (lab, _j_fmt(jv.get("picks")), len(jv.get("picks") or []), f"{_J_UNIT:,}", tail))
     return '<div class="tsub" style="margin-top:2px">%s 見送り<span style="color:#8a97a5">（%s）</span></div>' % (lab, jv.get("reason", ""))
+
+
+# ============ v256(2026-12-06 藤田「これを実践で試す　買い目に出して」): S案（AIモデル・荒れ型A級1人） ============
+#   出走表＋直前情報＋選手の過去成績（コース別1着率・今節成績・実際のST・モーター直近）から、2025〜26年の10.7万Rで学習した
+#   ランキングモデル（LightGBM×5本の平均・s_model.py／data/s_model.json.gz）で6艇の着順確率→3連単120通りの確率を出す。
+#   買う条件: モデルの1号艇1着確率≤30% かつ A級（A1・A2）が6人中1人 かつ モデル1位の艇の1着確率≤40%
+#   買い目: モデル上位3点の3連単・1点1,000円（均等）。判定時（締切約10〜13分前）に決める。オッズは使わない。
+#   根拠（公式の確定払戻・学習に使っていない期間）: 7/1〜9/22 154R 123.3%（上位3本除く93.3%）／9/23〜12/5 111R 122.9%（92.4%）
+#     ／3〜6月（2025年だけで学習した別モデル）165R 129.7%（107.7%）。条件を少しずらしても117〜124%。1日約2R。最大21R連敗。
+#   ⚠ 条件の線は3期間を見て決めたので、手つかずの確認期間は残っていない。止める目安: 実弾100Rで上位3本除く回収率90%未満。
+#   選手の過去成績は data/s_state.json.gz（12/5まで）から、openapi の日別データで毎日足していく（/var/data に保存）。
+_S_LIVE = True
+_S_UNIT = 1000
+_S_COLOR = "#00796b"   # 青緑
+_S_BG = "#e6f4f1"
+_S_NAME = "S案"
+_S_DIR = os.environ.get("TRI_DATA_DIR") or ("/var/data" if os.path.isdir("/var/data") else "/tmp")
+_S_STATE_DISK = os.path.join(_S_DIR, "s_state.json.gz")
+_S_CATCHUP_MAX = 14
+_S = {"model": None, "state": None, "err": "", "saved": 0.0, "lock": threading.Lock(), "last_err": ""}
+try:
+    import s_model as _SM
+except Exception as _se:
+    _SM = None
+    _S["err"] = "import: %s" % _se
+
+
+def _s_load_state():
+    import gzip as _gz
+    best = None
+    for pth in (_S_STATE_DISK, os.path.join(DATA_DIR, "s_state.json.gz"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "s_state.json.gz")):
+        try:
+            with _gz.open(pth, "rt", encoding="utf-8") as f:
+                st = json.load(f)
+            if best is None or int(st.get("last_date") or 0) > int(best.get("last_date") or 0):
+                best = st
+        except Exception:
+            continue
+    return best
+
+
+def _s_save_state(force=False):
+    import gzip as _gz
+    if not force and time.time() - _S["saved"] < 600:
+        return
+    try:
+        tmp = _S_STATE_DISK + ".tmp"
+        with _gz.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(_S["state"], f)
+        os.replace(tmp, _S_STATE_DISK)
+        _S["saved"] = time.time()
+    except Exception as e:
+        print("[S state save]", e, flush=True)
+
+
+def _s_apply_day(st, data, d_int):
+    n = 0
+    progs = (data or {}).get("programs", data) if isinstance(data, dict) else {}
+    stad = (progs or {}).get("stadiums") or {}
+    items = []
+    for sk, sv in (stad.items() if isinstance(stad, dict) else []):
+        for rk, rv in ((sv or {}).get("races") or {}).items():
+            try:
+                items.append((int(sk), int(rk), rv))
+            except (TypeError, ValueError):
+                continue
+    for jcd, rno, rv in sorted(items, key=lambda x: (x[0], x[1])):
+        try:
+            if _SM.update_state(st, rv, d_int, jcd, rno):
+                n += 1
+        except Exception as e:
+            print("[S apply]", d_int, jcd, rno, e, flush=True)
+    return n
+
+
+def _s_ensure(hd, today_data=None):
+    """モデルと選手の状態を用意し、昨日までの日と今日の確定済みレースを足す。"""
+    if _SM is None:
+        return False
+    with _S["lock"]:
+        try:
+            if _S["model"] is None:
+                for pth in (os.path.join(DATA_DIR, "s_model.json.gz"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "s_model.json.gz")):
+                    if os.path.exists(pth):
+                        _S["model"] = _SM.load_model(pth)
+                        break
+            if _S["state"] is None:
+                _S["state"] = _s_load_state()
+            if _S["model"] is None or _S["state"] is None:
+                _S["err"] = "モデルか状態ファイルが読めない"
+                return False
+            st = _S["state"]
+            hd_i = int(hd)
+            last = int(st.get("last_date") or 0)
+            d = dt.date(last // 10000, last // 100 % 100, last % 100)
+            end = dt.date(hd_i // 10000, hd_i // 100 % 100, hd_i % 100)
+            k = 0
+            while d < end and k < _S_CATCHUP_MAX:   # 前回の途中の日（last）から昨日まで
+                ds = d.strftime("%Y%m%d")
+                if not st.get("_done", {}).get(ds):
+                    try:
+                        _s_apply_day(st, fetch_openapi(ds), int(ds))
+                        st.setdefault("_done", {})[ds] = 1
+                        _SM.prune_state(st, int(ds))
+                    except Exception as e:
+                        _S["last_err"] = "catchup %s: %s" % (ds, e)
+                        break
+                d += dt.timedelta(days=1); k += 1
+            if today_data is not None:
+                _s_apply_day(st, today_data, hd_i)
+            if len(st.get("_done") or {}) > 30:
+                st["_done"] = {x: 1 for x in sorted(st["_done"])[-30:]}
+            _s_save_state()
+            _S["err"] = ""
+            return True
+        except Exception as e:
+            _S["err"] = "%s: %s" % (type(e).__name__, e)
+            print("[S ensure]", e, flush=True)
+            return False
+
+
+def _s_pick(rc, hd, jcd, rno, odds_map, data=None):
+    """v256: S案の判定（判定時に1回）。"""
+    if not _S_LIVE or _SM is None:
+        return {}
+    try:
+        if not _s_ensure(hd, data):
+            return {"status": "見送り", "reason": "モデル準備エラー（%s）" % _S.get("err"), "picks": []}
+        with _S["lock"]:
+            pred = _SM.predict_race(_S["model"], _S["state"], rc, int(hd), int(jcd), int(rno))
+        v = _SM.s_judge(pred, rc)
+        om = odds_map or {}
+        for key in ("picks", "skip_picks"):
+            for p in v.get(key) or []:
+                o = om.get(p["combo"])
+                p["odds"] = (round(float(o), 1) if o else None)
+                p["stake"] = _S_UNIT
+        if pred:
+            nex = sum(1 for r_ in pred["rows"] if r_.get("ext") is not None)
+            v["n_ex"] = nex
+        v["bi_filled"] = bool((rc or {}).get("_bi_filled"))
+        v["model"] = getattr(_S["model"], "version", "")
+        return v
+    except Exception as e:
+        print("[S pick]", e, flush=True)
+        return {"status": "見送り", "reason": "計算エラー（%s）" % e, "picks": []}
+
+
+def _s_line(uv):
+    """カード内のS案の1行。"""
+    sv = (uv or {}).get("splan") or {}
+    stt = sv.get("status")
+    if not stt:
+        return ""
+    lab = '<b style="color:%s">S案（AI）</b>' % _S_COLOR
+    if stt == "買い":
+        tail = ""
+        if str(sv.get("hit", "")) != "":
+            tail = ('　<span class="res-hit">的中（払戻%s円）</span>' % f"{int(_fnum(sv.get('ret'))):,}"
+                    if str(sv.get("hit")) == "1" else '　<span class="res-miss">不的中</span>')
+        return ('<div class="tsub" style="margin-top:4px;background:%s;border:1px solid %s;border-radius:8px;padding:6px 8px">'
+                '<span style="background:%s;color:#fff;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:800;margin-right:6px">S案 買い</span>'
+                '%s　%d点×%s円<span style="color:#5c6b7a">（%s）</span>%s</div>'
+                % (_S_BG, _S_COLOR, _S_COLOR, _j_fmt(sv.get("picks")), len(sv.get("picks") or []), f"{_S_UNIT:,}", sv.get("reason", ""), tail))
+    return '<div class="tsub" style="margin-top:2px">%s 見送り<span style="color:#8a97a5">（%s）</span></div>' % (lab, sv.get("reason", ""))
+
+
+def _push_s(hd, jcd, rno, closed_hm, sv, mins_left=None):
+    """v256: S案の買いが決まった瞬間に1回だけ通知。"""
+    if not _PUSH_TOPIC or not _S_LIVE or (sv or {}).get("status") != "買い":
+        return
+    k = (hd, str(jcd), str(rno), "S")
+    if k in _push_sent:
+        return
+    _push_sent.add(k)
+    pk = sv.get("picks") or []
+    place = "%s%sR" % (_VEN.get(int(jcd), str(jcd)), rno)
+    lines = [sv.get("reason", "")]
+    lines += ["3連単 %s（%s倍）%s円" % (p.get("combo"), ("%g" % _fnum(p.get("odds"))) if p.get("odds") else "—", f"{int(p.get('stake') or 0):,}") for p in pk]
+    lines.append("合計 %s円　締切 %s%s" % (f"{int(sum(_fnum(p.get('stake')) for p in pk)):,}", closed_hm,
+                                          ("（あと約%d分）" % max(1, int(mins_left))) if mins_left is not None else ""))
+    _push_async("🟢 S案（AI）買い　%s（締切%s）" % (place, closed_hm), "\n".join(lines), ["green_circle"], key=k)
+
+
+@app.get("/api/splan/status")
+def api_splan_status():
+    st = _S.get("state") or {}
+    return {"live": _S_LIVE, "import_ok": _SM is not None, "model": getattr(_S.get("model"), "version", None),
+            "n_trees": len(getattr(_S.get("model"), "trees", []) or []), "state_last_date": st.get("last_date"),
+            "racers": len(st.get("hist") or {}), "err": _S.get("err"), "last_err": _S.get("last_err"), "disk": _S_STATE_DISK}
 
 
 
@@ -7748,6 +7940,26 @@ def _final_page_build():
         return {"buy": buy, "hits": hits, "bset": bset, "stake": stake, "ret": ret,
                 "skip": skip, "roi": (ret / stake * 100) if stake else 0}
 
+    def _splan_stats():
+        """v256: S案の当日集計。"""
+        buy = hits = bset = skip = 0; stake = 0.0; ret = 0.0
+        for r, u in uv_today:
+            sv = (u or {}).get("splan") or {}
+            if not sv:
+                continue
+            if sv.get("status") != "買い":
+                if sv.get("status") == "見送り":
+                    skip += 1
+                continue
+            buy += 1
+            if r.get("status") == "settled" and str(sv.get("hit", "")) != "":
+                bset += 1
+                stake += sum((p.get("stake", 0) or 0) for p in sv.get("picks") or [])
+                hits += 1 if str(sv.get("hit")) == "1" else 0
+                ret += fnum(sv.get("ret"))
+        return {"buy": buy, "hits": hits, "bset": bset, "stake": stake, "ret": ret,
+                "skip": skip, "roi": (ret / stake * 100) if stake else 0}
+
     def _iwplan_stats():
         """v208: I案2着広げ（検証中）の当日集計。"""
         buy = hits = bset = 0; stake = 0.0; ret = 0.0
@@ -8301,7 +8513,7 @@ def _final_page_build():
         if plan == "MX":   # v239
             return _l(_mx_norm((u.get("mplan") or {}).get("t3") or {}).get("picks"))
         key = {"E": "form", "D": "droi", "F": "fplan", "G": "gplan", "IB": "ibplan",
-               "L": "lplan", "K": "kplan", "J": "jplan", "O": "oplan", "P": "pplan", "IW": "ibwide"}.get(plan)
+               "L": "lplan", "K": "kplan", "J": "jplan", "S": "splan", "O": "oplan", "P": "pplan", "IW": "ibwide"}.get(plan)
         return _l((u.get(key) or {}).get("picks")) if key else []
 
     def _live_pending(plan, recent=None):
@@ -8374,6 +8586,10 @@ def _final_page_build():
                         items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
                 elif plan == "IW":   # v251: I案2着広げ
                     v = u.get("ibwide") or {}
+                    if v.get("status") == "買い":
+                        items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
+                elif plan == "S":   # v256
+                    v = u.get("splan") or {}
                     if v.get("status") == "買い":
                         items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
                 elif plan == "J":   # v146
@@ -8787,6 +9003,10 @@ def _final_page_build():
                           "締切%g〜%g分前のオッズが%g倍未満の<b>1号艇頭の3連単を全部</b>（1点×%s円・v146〜／8/20〜9/30の最終オッズで73R 134.8%%・的中42.5%%）"
                           % (_G_HI, _G_LO, _J_ODDS_MAX, f"{_J_UNIT:,}"),
                           _jplan_stats(), live=True, color=_J_COLOR, plan="J") if _J_LIVE else "")
+               # v256: S案（AIモデル）
+               + (_uv_row("&#129001; S案（AI）：モデルの1号艇1着確率≤30%%・A級が6人中1人・モデル1位の1着確率≤40%%のレースで、<b>モデル上位3点の3連単</b>"
+                          "（1点×%s円・v256〜／学習に使っていない期間 7〜9月123%%・9〜12月123%%・3〜6月130%%、上位3本除く92〜108%%）" % f"{_S_UNIT:,}",
+                          _splan_stats(), live=True, color=_S_COLOR, plan="S") if _S_LIVE else "")
                # v206: O案＝進入崩れ×1号艇1コース×市場の1号艇1着率35〜45%で、1号艇頭9点
                + (_uv_row("&#129001; O案（検証中・v253〜）：展示進入が<b>枠なり崩れ</b>で1号艇は1コースのレースのうち、<b>荒れやすい</b>（①1号艇の全国勝率3位以下 ②締切約5分前の市場の1号艇1着40%%未満 ③A級3人以上 のうち2つ以上）なら、"
                           "<b>3連単BOX上位%d個の締切約5分前%g〜%g倍の目を全部</b>（1点×%s円・金額には数えない／11/12〜12/04の崩れレース202Rで回収158.0%%・大穴3本抜き93.5%%・後半113.9%%。同じデータで選んだので実力は低めと見る）"
@@ -9122,6 +9342,8 @@ def _final_page_build():
         _ipk = (_iv_c.get("picks") or []) if (_I_LIVE and _iv_c.get("flag")) else []   # v110: I案
         _jv_c = (uv.get("jplan") or {}) if uv else {}
         _jpk = (_jv_c.get("picks") or []) if (_J_LIVE and _jv_c.get("status") == "買い") else []   # v146: J案
+        _sv_c = (uv.get("splan") or {}) if uv else {}
+        _spk = (_sv_c.get("picks") or []) if (_S_LIVE and _sv_c.get("status") == "買い") else []   # v256: S案
         _ov_c = (uv.get("oplan") or {}) if uv else {}
         _opk = (_ov_c.get("picks") or []) if (_O_LIVE and _ov_c.get("status") == "買い") else []   # v206: O案
         _pv_c = (uv.get("pplan") or {}) if uv else {}
@@ -9137,7 +9359,7 @@ def _final_page_build():
         _ix_c = (uv.get("ixplan") or {}) if (uv and _IX_LIVE) else {}   # v123: I2/I3/I4案
         _ixpk = [(lab, k, _ix_c.get(k)) for k, lab, _ in _IX_PLANS if (_ix_c.get(k) or {}).get("picks")]   # v131: 案ごとに1行
         _plans = [lab for ok, lab in ((_planA, "A案"), (_planB, "B案"), (bool(_cpk), "C案"), (bool(_dpk), "D案"),
-                                      (bool(_epk), "E案"), (bool(_fpk), "F案"), (bool(_gpk), "G案"), (bool(_ipk), "I案"), (bool(_jpk), "J案"), (bool(_opk), "O案（検証中）" if _O_KENSHO else "O案"), (bool(_ppk), _P_FULL), (bool(_iwpk), "I案2着広げ" if _IW_LIVE else "I案2着広げ（検証中）"),
+                                      (bool(_epk), "E案"), (bool(_fpk), "F案"), (bool(_gpk), "G案"), (bool(_ipk), "I案"), (bool(_jpk), "J案"), (bool(_spk), "S案"), (bool(_opk), "O案（検証中）" if _O_KENSHO else "O案"), (bool(_ppk), _P_FULL), (bool(_iwpk), "I案2着広げ" if _IW_LIVE else "I案2着広げ（検証中）"),
                                       (bool(_kpk), "K案（H2）" if _kv_c.get("mode") == "H2" else "K案"), (bool(_lpk), "L案"), (bool(_ibpk), "I案")) if ok]
         _plans += [lab for k, lab, _ in _IX_PLANS if (_ix_c.get(k) or {}).get("picks")]
         if _rarebuy:
@@ -9256,6 +9478,14 @@ def _final_page_build():
                 h += '<tr style="background:%s"><td style="color:%s;font-weight:700">O案%s</td><td class="combo">%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
                     _O_BG, _O_COLOR, ('<br><span style="font-size:10px">（検証中）</span>' if _O_KENSHO else ""), p.get("combo"), ("%g倍" % fnum(o)) if o else "—",
                     ("(%s円)" if _O_KENSHO else "%s円") % f"{int(stk):,}", (('<span class="res-hit">的中 払戻%s円</span>' % f"{int(fnum(_ov_c.get('ret'))):,}") if (_ow and p.get("combo") == _ow)
+                                      else (f"{int(pay):,}円" if pay else "—")))
+            for p in _spk:   # v256: S案
+                o = p.get("odds"); stk = fnum(p.get("stake")); _tot += stk
+                pay = (fnum(o) * stk) if (o is not None and stk) else None
+                _sw = r.get("win_combo") if r.get("status") == "settled" else None
+                h += '<tr style="background:%s"><td style="color:%s;font-weight:700">S案</td><td class="combo">%s</td><td>%s<span class="tsub">（AI %.1f%%）</span></td><td>%s円</td><td>%s</td></tr>' % (
+                    _S_BG, _S_COLOR, p.get("combo"), ("%g倍" % fnum(o)) if o else "—", fnum(p.get("p")) * 100,
+                    f"{int(stk):,}", (('<span class="res-hit">的中 払戻%s円</span>' % f"{int(fnum(_sv_c.get('ret'))):,}") if (_sw and p.get("combo") == _sw)
                                       else (f"{int(pay):,}円" if pay else "—")))
             for p in _jpk:   # v146: J案
                 o = p.get("odds"); stk = fnum(p.get("stake")); _tot += stk
@@ -9397,7 +9627,7 @@ def _final_page_build():
                 _bx += (_rarebox_line(uv, r) + (_o_line(uv, r) if _O_LIVE else "") + _m_line(uv) + _form_line(uv)
                         + (_p_line(uv) if _P_EVAL else "") + (_iw_line(uv) if (_IW_EVAL and (_IW_LIVE or not _IW_HIDE_BUY)) else "")
                         + (_midev_line(uv) if _C_LIVE else "") + (_fplan_line(uv) if _F_LIVE else "")
-                        + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "")
+                        + (_g_line(uv) if _G_LIVE else "") + (_j_line(uv) if _J_LIVE else "") + (_s_line(uv) if _S_LIVE else "")
                         + (_k_line(uv) if _K_LIVE else "") + (_l_line(uv) if _L_LIVE else "")
                         + (_ib_line(uv) + _i_line(uv) if (_IB_LIVE and _IB_BUY) else ""))
                 if _bx.strip():
@@ -9407,7 +9637,7 @@ def _final_page_build():
               h += ('<div style="background:#fff8e6;border:1px solid #f0e2b8;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13px">'
                   '%s%s%s%s%s%s%s%s</div>') % (badge, inner, _lane_line(uv), _lane_real_line(uv),
                                           _fav_line(r), _form_line(uv), _mkt1_line(uv),
-                                          _midev_line(uv) + _fplan_line(uv) + _g_line(uv) + _j_line(uv) + _o_line(uv, r) + _p_line(uv) + _k_line(uv) + _l_line(uv) + _m_line(uv) + _ib_line(uv) + _iw_line(uv) + _i_line(uv) + _ix_line(uv))
+                                          _midev_line(uv) + _fplan_line(uv) + _g_line(uv) + _j_line(uv) + _s_line(uv) + _o_line(uv, r) + _p_line(uv) + _k_line(uv) + _l_line(uv) + _m_line(uv) + _ib_line(uv) + _iw_line(uv) + _i_line(uv) + _ix_line(uv))
         # 結果（v73: 別モデル(的中率重視)の的中/研究は出さず、実際に買いになった案だけ）
         if r.get("status") == "settled" and r.get("win_combo"):
             win = r.get("win_combo")
@@ -9515,6 +9745,13 @@ def _final_page_build():
                             parts.append('<span class="res-pre" style="color:#1c7a38;font-weight:700">O案の買い見込み %s 的中 払戻%s円（実弾外）</span>' % (win, f"{int(_orr[2]):,}"))
                         else:
                             parts.append('<span class="res-miss">O案の買い見込み 不的中（実弾外）</span>')
+                # v256: S案
+                svd = uv.get("splan") or {}
+                if _S_LIVE and svd.get("status") == "買い" and svd.get("picks") and str(svd.get("hit", "")) != "":
+                    if str(svd.get("hit")) == "1":
+                        parts.append('<span class="res-hit">S案 %s 的中 払戻%s円</span>' % (win, f"{int(fnum(svd.get('ret'))):,}"))
+                    else:
+                        parts.append('<span class="res-miss">S案 不的中（%d点）</span>' % len(svd["picks"]))
                 # v146: J案
                 jvd = uv.get("jplan") or {}
                 if _J_LIVE and jvd.get("status") == "買い" and jvd.get("picks") and str(jvd.get("hit", "")) != "":
@@ -10563,6 +10800,22 @@ def _final_page_build():
         return out
 
     @_pm
+    def _splan_pairs_all():
+        """v256: S案の精算済み (投資, 払戻) をレース単位で。"""
+        out = []
+        for r in rows:
+            if r.get("status") != "settled":
+                continue
+            try:
+                u = json.loads(r.get("uv_json") or "{}")
+            except Exception:
+                continue
+            sv = u.get("splan") or {}
+            if sv.get("status") == "買い" and sv.get("picks") and str(sv.get("hit", "")) != "":
+                out.append((sum(fnum(p.get("stake")) for p in sv["picks"]), fnum(sv.get("ret"))))
+        return out
+
+    @_pm
     def _jplan_pairs_all():
         """v146: J案の精算済み (投資, 払戻) をレース単位で。"""
         out = []
@@ -10971,6 +11224,7 @@ def _final_page_build():
                  ("&#127775; 波乱の目 ≤20%（展示3位以下＝実弾）", (lambda: _rare_pairs_all("rare20", True))),
                  ("&#127775; 波乱の目 ≤10%（全該当・参考）", (lambda: _rare_pairs_all("rare", False))),
                  ("&#127775; 波乱の目 ≤20%（全該当・参考）", (lambda: _rare_pairs_all("rare20", False))),
+                 ("&#129001; S案（AI）荒れ型×A級1人×モデル上位3点（v256〜・実弾）", _splan_pairs_all),
                  ("&#128311; J案 A・Bなし×1号艇頭%g倍未満（v146〜11/12・v217で終了）" % _J_ODDS_MAX, _jplan_pairs_all),
                  ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
                  (("&#129001; O案を買い見込みの通知で買った場合（判定時のBOX・参考）" if _O_V253 else "&#129001; O案を買い見込みの通知で買った場合（判定時の9点・参考・v235b）"), _oplan_pre_pairs_all),
@@ -11410,7 +11664,7 @@ def _final_page_build():
     def _dash_cum(plan):
         try:
             fn = {"A": lambda: _uv_pairs_all("dec_stable"), "B": lambda: _uv_pairs_all("dec40"),
-                  "J": _jplan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
+                  "J": _jplan_pairs_all, "S": _splan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
                   "E": (lambda: _form_pairs_all(True)),
                   "R10": (lambda: _rare_pairs_all("rare", True)), "R20": (lambda: _rare_pairs_all("rare20", True)),
                   "R10B": (lambda: _rbx_tier_pairs_all("R10B")), "R20B": (lambda: _rbx_tier_pairs_all("R20B"))}.get(plan)
@@ -13398,6 +13652,7 @@ def _push_sweep():
                    lambda: _push_f(hd, jcd, rno, hm, u.get("fplan") or {}, _ml)
                            if (u.get("fplan") or {}).get("status") not in ("候補", None) else None,
                    lambda: _push_j(hd, jcd, rno, hm, u.get("jplan") or {}, _ml),
+                   lambda: _push_s(hd, jcd, rno, hm, u.get("splan") or {}, _ml),   # v256
                    lambda: _push_o(hd, jcd, rno, hm, u.get("oplan") or {}, _ml),
                    lambda: _push_o_pre(hd, jcd, rno, hm, u.get("oplan") or {}, _ml),   # v212
                    lambda: _push_p(hd, jcd, rno, hm, u.get("pplan") or {}, _ml),   # v212
@@ -13691,6 +13946,8 @@ def _tri_settle_rows_core(rows, data, now, hd):
         # v146: J案の精算
         if uv.get("jplan"):
             uv["jplan"] = _j_settle(uv.get("jplan"), win_combo, pay)
+        if uv.get("splan"):   # v256 S案
+            uv["splan"] = _j_settle(uv.get("splan"), win_combo, pay)
         if uv.get("oplan"):   # v206: O案
             uv["oplan"] = _o_pre_settle(_j_settle(uv.get("oplan"), win_combo, pay), win_combo, pay)   # v235b: 見込み9点も
         if uv.get("pplan"):   # v207: P案（検証中）
@@ -13937,6 +14194,7 @@ def tri_judge_cycle():
                                           "reason": uv["reason"], "rare": _rare_upset_pick(rc),
                                           "rare20": _r20,
                                           "jplan": _jv0,   # v146 J案（v155 判定時に決定）
+                                          "splan": (_s_pick(rc, hd, jcd, rno, odds_map, data) if _S_LIVE else {}),   # v256 S案（AIモデル）
                                           "oplan": (_o_start(uv.get("lane"), odds_map, rc) if _O_LIVE else {}),   # v206 O案（候補→決定窓で決める）
                                           "pplan": (_p_start(uv.get("lane"), odds_map, rc) if _P_EVAL else {}),   # v207b: 仮のBOXも   # v207 P案（検証中・金額に数えない）
                                           "kplan": _kv0,   # v147 K案（v155 判定時に決定）
@@ -13991,6 +14249,7 @@ def tri_judge_cycle():
                 _hm = closed.strftime("%H:%M")
                 for _cond, _fn, _nm in (
                         (lambda: (_uvp.get("jplan") or {}).get("status") == "買い", lambda: _push_j(hd, jcd, rno, _hm, _uvp["jplan"], _ml), "J"),
+                        (lambda: (_uvp.get("splan") or {}).get("status") == "買い", lambda: _push_s(hd, jcd, rno, _hm, _uvp["splan"], _ml), "S"),   # v256
                         (lambda: (_uvp.get("kplan") or {}).get("status") == "買い", lambda: _push_k(hd, jcd, rno, _hm, _uvp["kplan"], _ml), "K"),
                         (lambda: (_uvp.get("lplan") or {}).get("status") == "買い", lambda: _push_l(hd, jcd, rno, _hm, _uvp["lplan"], _ml), "L"),
                         (lambda: ((_uvp.get("mplan") or {}).get("t3") or {}).get("ok"), lambda: _push_m3(hd, jcd, rno, _hm, _uvp["mplan"], _ml), "M3"),   # v185c
@@ -15476,7 +15735,7 @@ def api_tri_summary():
                       "uvfav": {nm: agg_uvfav(today, fl, lo, hi) for nm, _, fl, lo, hi in _UVFAV_FILTERS},
                       "droi": agg_droi(today), "fplan": agg_fplan(today),
                       "gplan": agg_plan(today, "gplan", _gok), "iplan": agg_plan(today, "iplan", _iok),
-                      "jplan": agg_plan(today, "jplan", _gok), "oplan": agg_plan(today, "oplan", _gok), "pplan": agg_plan(today, "pplan", _gok), "ibwide": agg_plan(today, "ibwide", _gok), "kplan": agg_plan(today, "kplan", _gok), "lplan": agg_plan(today, "lplan", _gok), "ibplan": agg_plan(today, "ibplan", _gok)},
+                      "jplan": agg_plan(today, "jplan", _gok), "splan": agg_plan(today, "splan", _gok), "oplan": agg_plan(today, "oplan", _gok), "pplan": agg_plan(today, "pplan", _gok), "ibwide": agg_plan(today, "ibwide", _gok), "kplan": agg_plan(today, "kplan", _gok), "lplan": agg_plan(today, "lplan", _gok), "ibplan": agg_plan(today, "ibplan", _gok)},
             "cumulative": {"hit": agg_hit(rows), "uv40": agg_uv(rows, "dec40"), "uv55": agg_uv(rows, "dec55"),
                            "uv_stable": agg_uv(rows, "dec_stable"), "uv_stable_stop": agg_uv_stop(rows),
                            "rare_upset": agg_rare(rows),
@@ -15519,7 +15778,7 @@ def api_tri_summary():
                            "uvfav": {nm: agg_uvfav(rows, fl, lo, hi) for nm, _, fl, lo, hi in _UVFAV_FILTERS},
                            "droi": agg_droi(rows), "fplan": agg_fplan(rows),
                            "gplan": agg_plan(rows, "gplan", _gok), "iplan": agg_plan(rows, "iplan", _iok),
-                           "jplan": agg_plan(rows, "jplan", _gok), "oplan": agg_plan(rows, "oplan", _gok), "pplan": agg_plan(rows, "pplan", _gok), "ibwide": agg_plan(rows, "ibwide", _gok), "kplan": agg_plan(rows, "kplan", _gok), "lplan": agg_plan(rows, "lplan", _gok), "ibplan": agg_plan(rows, "ibplan", _gok)}}
+                           "jplan": agg_plan(rows, "jplan", _gok), "splan": agg_plan(rows, "splan", _gok), "oplan": agg_plan(rows, "oplan", _gok), "pplan": agg_plan(rows, "pplan", _gok), "ibwide": agg_plan(rows, "ibwide", _gok), "kplan": agg_plan(rows, "kplan", _gok), "lplan": agg_plan(rows, "lplan", _gok), "ibplan": agg_plan(rows, "ibplan", _gok)}}
 
 
 # ================= 過小評価モーターキー・3連単EVモデル =================
