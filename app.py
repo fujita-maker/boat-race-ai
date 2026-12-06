@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v257(2026-12-06 藤田「波乱の目　希少の目を今日買い目などを変更したが前のルールに戻して」「今日買い目に出たものはなかった事にシステムには表記して」): v255を止めて波乱BOX（希少・拡張版）を前のルール（展示1号艇4位以下×A級勝負×1〜9R×4艇確率50%・2連単BOX6点＋3連単BOX24点）に戻す。v255で判定した12/6の行は「取り消し（買っていない扱い）」にして金額・成績・通知に数えない（台帳は書き換えない）。
 # v256b(2026-12-06): S案のモデル・初期状態を smodel/ に移す（Render の /app/data はディスクが重なりリポジトリの data/ が見えないため）。
 # v256(2026-12-06 藤田「これを実践で試す　買い目に出して」): S案（AIモデル・荒れ型A級1人）を実弾で追加。モデルの1号艇1着確率≤30%×A級1人×モデル1位の1着確率≤40%→モデル上位3点の3連単・1点1,000円。s_model.py／data/s_model.json.gz／data/s_state.json.gz。状態確認 /api/splan/status。
 # v255(2026-12-06 藤田「じゃあこれを実践で試す　波乱の目をこれにして買い目にして」): 波乱BOX（実弾）を作り替え。波乱の目のうち「判定時オッズの市場1号艇1着≤30%」かつ「展示で1号艇3位以下」だけ買い、買い目は「ズレ上位4艇（新モデル1着率÷市場1着率が大きい4艇）の3連単BOX24点」。2連単BOXは買わない。A級勝負・1〜9R・4艇確率50%・展示4位以下の条件は外す。
@@ -4484,7 +4485,7 @@ def _rbox_cut(rr, tri_map, ex_map=None):
 #     的中26（54%）回収169%・上位3本除く100%・収支+79.3万・最大落ち込み−21.5万・1日平均1.3R。
 #   ⚠ 48Rと少ない（実弾化の目安100R未満）。最初の3分の1は50%前後。同じ条件で今までのBOXだと50〜65%。
 #   v255より前に判定した行（v255キーなし）は今までのルールのまま。戻すときは _V255 = False。
-_V255 = True
+_V255 = False   # v257: 前のルールに戻した。v255キーがある行（12/6のv255判定）は取り消し扱い
 _V255_FROM = "20261206"
 _V255_P1_MAX = 0.30
 
@@ -13174,7 +13175,9 @@ def _box_ok(rr, hd=None, rno=None):
     v145: hd(レース日 YYYYMMDD)が _BOX_ZONE_FROM 以降なら 👑A級勝負のときだけ買い。
     v199: 10/29以降の10R〜12Rは買わない。
     v255: v255キーがある行（12/6〜の判定）は v255.ok だけで決める（ほかの条件は使わない）。"""
-    if _V255 and isinstance((rr or {}).get("v255"), dict):
+    if isinstance((rr or {}).get("v255"), dict):
+        if not _V255:   # v257: v255で判定した行は取り消し（買っていない扱い）
+            return False
         return bool(rr["v255"].get("ok"))
     if _box_late(hd, rno):
         return False
@@ -13206,13 +13209,15 @@ def _rarebox_line(uv, r):
                 st, col = (("見送り（展示が取れず）" if (r or {}).get("status") == "settled" else "展示待ち"), "#8a97a5")
             elif rb.get("ex_skip"):
                 st, col = "見送り（展示で1号艇%s位）" % (rb.get("ex_rank1") or "上"), "#8a97a5"
+            elif isinstance(rb.get("v255"), dict) and not _V255:   # v257
+                st, col = "取り消し（12/6 v255の買い目・前のルールに戻したため買っていない扱い）", "#8a97a5"
             elif isinstance(rb.get("v255"), dict) and not rb["v255"].get("ok"):   # v255
                 st, col = rb["v255"].get("reason") or "見送り", "#8a97a5"
             elif not (_RARE_BOX_LIVE and _box_ok(rb, hd, rno)):
                 st, col = "見送り（条件外＝記録のみ）", "#8a97a5"
             else:
                 st, col = "&#128994; 買い", "#1c7a38"
-            if isinstance(rb.get("v255"), dict) and rb["v255"].get("p1") is not None:   # v255
+            if _V255 and isinstance(rb.get("v255"), dict) and rb["v255"].get("p1") is not None:   # v255
                 st += "（市場の1号艇1着%.0f%%）" % (rb["v255"]["p1"] * 100)
             bx = []
             for bk in ("box2", "box4"):
