@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v256b(2026-12-06): S案のモデル・初期状態を smodel/ に移す（Render の /app/data はディスクが重なりリポジトリの data/ が見えないため）。
 # v256(2026-12-06 藤田「これを実践で試す　買い目に出して」): S案（AIモデル・荒れ型A級1人）を実弾で追加。モデルの1号艇1着確率≤30%×A級1人×モデル1位の1着確率≤40%→モデル上位3点の3連単・1点1,000円。s_model.py／data/s_model.json.gz／data/s_state.json.gz。状態確認 /api/splan/status。
 # v255(2026-12-06 藤田「じゃあこれを実践で試す　波乱の目をこれにして買い目にして」): 波乱BOX（実弾）を作り替え。波乱の目のうち「判定時オッズの市場1号艇1着≤30%」かつ「展示で1号艇3位以下」だけ買い、買い目は「ズレ上位4艇（新モデル1着率÷市場1着率が大きい4艇）の3連単BOX24点」。2連単BOXは買わない。A級勝負・1〜9R・4艇確率50%・展示4位以下の条件は外す。
 # v254(2026-12-05 藤田「I案も検証中にして買い目に出さないで」): I案2着広げを検証中に戻し（_IW_LIVE=False）、買い目の表・黄色い枠に出さない（_IW_HIDE_BUY）。④の表と記録は続ける。I案（新I案）は記録のみのまま。
@@ -3293,7 +3294,9 @@ _S_COLOR = "#00796b"   # 青緑
 _S_BG = "#e6f4f1"
 _S_NAME = "S案"
 _S_DIR = os.environ.get("TRI_DATA_DIR") or ("/var/data" if os.path.isdir("/var/data") else "/tmp")
-_S_STATE_DISK = os.path.join(_S_DIR, "s_state.json.gz")
+_S_STATE_DISK = os.path.join(_S_DIR, "s_state_live.json.gz")
+# v256b: Render は /app/data にディスクが重なっていて、リポジトリの data/ が見えない → モデルと初期状態は smodel/ に置く
+_S_PKG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smodel")
 _S_CATCHUP_MAX = 14
 _S = {"model": None, "state": None, "err": "", "saved": 0.0, "lock": threading.Lock(), "last_err": ""}
 try:
@@ -3306,7 +3309,7 @@ except Exception as _se:
 def _s_load_state():
     import gzip as _gz
     best = None
-    for pth in (_S_STATE_DISK, os.path.join(DATA_DIR, "s_state.json.gz"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "s_state.json.gz")):
+    for pth in (_S_STATE_DISK, os.path.join(_S_PKG_DIR, "s_state.json.gz")):
         try:
             with _gz.open(pth, "rt", encoding="utf-8") as f:
                 st = json.load(f)
@@ -3358,7 +3361,7 @@ def _s_ensure(hd, today_data=None):
     with _S["lock"]:
         try:
             if _S["model"] is None:
-                for pth in (os.path.join(DATA_DIR, "s_model.json.gz"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "s_model.json.gz")):
+                for pth in (os.path.join(_S_PKG_DIR, "s_model.json.gz"),):
                     if os.path.exists(pth):
                         _S["model"] = _SM.load_model(pth)
                         break
@@ -3465,7 +3468,8 @@ def api_splan_status():
     st = _S.get("state") or {}
     return {"live": _S_LIVE, "import_ok": _SM is not None, "model": getattr(_S.get("model"), "version", None),
             "n_trees": len(getattr(_S.get("model"), "trees", []) or []), "state_last_date": st.get("last_date"),
-            "racers": len(st.get("hist") or {}), "err": _S.get("err"), "last_err": _S.get("last_err"), "disk": _S_STATE_DISK}
+            "racers": len(st.get("hist") or {}), "err": _S.get("err"), "last_err": _S.get("last_err"), "disk": _S_STATE_DISK,
+            "pkg_files": (sorted(os.listdir(_S_PKG_DIR)) if os.path.isdir(_S_PKG_DIR) else None)}
 
 
 
