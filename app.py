@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v259(2026-12-07 藤田「変更しない方向で進めて」): P案3BOXは判定時（締切約10〜13分前）のオッズの並び＝仮の買い目をそのまま決定にする（締切約5分前に並びが変わっても買い目を変えない）。20倍未満・500倍以上の切りは今まで通り締切約5分前のオッズで行う。締切約5分前の並びで作った買い目は late に記録だけ取って比べる（_P_V259=False で v258 と同じ）。
 # v258(2026-12-06 藤田「これも記録だけにして」): P案3BOX 展示1号艇4位／P案2頭流し×1号艇B級／O案（検証中）／I案2着広げ（検証中）を④実弾の案 成績表から外し記録のみにする（_V258_REC=True）。O案は買い目・黄色い枠・①・通知にも出さない（判定・決定・台帳の記録は続ける）。
 # v257(2026-12-06 藤田「波乱の目　希少の目を今日買い目などを変更したが前のルールに戻して」「今日買い目に出たものはなかった事にシステムには表記して」): v255を止めて波乱BOX（希少・拡張版）を前のルール（展示1号艇4位以下×A級勝負×1〜9R×4艇確率50%・2連単BOX6点＋3連単BOX24点）に戻す。v255で判定した12/6の行は「取り消し（買っていない扱い）」にして金額・成績・通知に数えない（台帳は書き換えない）。
 # v256b(2026-12-06): S案のモデル・初期状態を smodel/ に移す（Render の /app/data はディスクが重なりリポジトリの data/ が見えないため）。
@@ -3915,7 +3916,7 @@ def _push_p(hd, jcd, rno, closed_hm, pv, mins_left=None, final=False):
         if _P_V236 and pv.get("ex1") is not None and int(pv.get("ex1")) > _P_EX1_MAX:
             return   # v236: 展示で1号艇4位以下は見送り見込み＝通知しない
         k = (hd, str(jcd), str(rno), "P0"); bx = pv.get("boxes0"); head = "🟪 %s買い" % _P_FULL
-        note = "判定時のオッズでの買い目（締切約5分前に変わったときだけもう一度通知）"
+        note = ("判定時のオッズで確定した買い目（締切前に変えない・20倍未満と500倍以上は締切約5分前に外す）" if _P_V259 else "判定時のオッズでの買い目（締切約5分前に変わったときだけもう一度通知）")
     if k in _push_sent:
         return
     _push_sent.add(k)
@@ -4039,6 +4040,7 @@ _P_RULE = ("3着内順{1・2・4}{1・4・6}{3・4・5番手}の3BOX・20倍未�
 #     2頭流し×1号艇B級 65R 124.8%（上位3除く98.4%）。展開読みの3BOX・固め/中荒れ/大荒れの3段BOXは全部負け（57〜79%）。
 #   ⚠ 12通りから選んだ条件・92R。前向きの記録で確かめる。お金には数えない（今まで通り）。
 #   ④・通算の3本（本体・4位以下の記録・2頭流しの記録）は v236 以降の記録だけ数える。戻すときは _P_V236 = False。
+_P_V259 = True   # v259: 判定時の仮の買い目をそのまま決定にする
 _P_V236 = True
 _P_EX1_MAX = 3          # v236: 展示で1号艇がこの順位以内なら買い
 if _P_V236:
@@ -4150,6 +4152,26 @@ def _p_decide(pv, odds_now, now_s):
     if len(order) < 6:
         pv.update(status="見送り", reason="6艇そろっていない")
         return pv
+    if _P_V259:   # v259: 判定時の並び（仮の買い目）で決める。締切約5分前の並びは late に記録だけ
+        o0 = list(pv.get("order0") or [])
+        if len(o0) >= 6:
+            try:
+                lb = [[order[i] for i in t] for t in _P_BOXES]; ls = set(); lp = []
+                for bx in lb:
+                    for pm in itertools.permutations(bx, 3):
+                        c = "-".join(pm)
+                        if c in ls:
+                            continue
+                        ls.add(c)
+                        o = _fnum((odds_now or {}).get(c)) or 0
+                        if o >= _P_CUT and not (_P_V238 and o >= _P_CUT_HI):
+                            lp.append({"combo": c, "odds": o, "stake": _P_UNIT})
+                lp.sort(key=lambda q: q["odds"])
+                pv["late"] = {"order": order, "boxes": ["".join(b) for b in lb], "picks": lp}
+            except Exception as _e:
+                print("[P案 late]", _e, flush=True)
+            order = o0
+            pv["v259"] = 1
     boxes = [[order[i] for i in t] for t in _P_BOXES]
     seen = set(); picks = []; cut = []
     for bx in boxes:
@@ -4276,11 +4298,13 @@ def _p_line(uv):
     if stt == "候補":
         pre = ""
         if pv.get("boxes0"):
-            pre = '　<span style="color:%s">判定時のオッズでの仮の買い目：%s</span>' % (_P_COLOR, _p_bx(pv.get("boxes0")))
+            pre = '　<span style="color:%s">%s：%s</span>' % (_P_COLOR, "買い目（判定時のオッズで確定）" if _P_V259 else "判定時のオッズでの仮の買い目", _p_bx(pv.get("boxes0")))
         exn = ("／展示で1号艇%d位" % int(pv["ex1"])) if pv.get("ex1") is not None else ("／展示の順位は決定時に確認" if _P_V236 else "")
         return ('%s%s <b style="color:%s">→ 買い（大崩れ %s・%d艇が動いた%s＝見送り条件なし）</b>'
-                '　買い目は締切%g〜%g分前のオッズで決定（%s）%s%s</div>'
-                % (dv, lab, _P_COLOR, pv.get("lane", ""), int(pv.get("nmove") or 0), exn, _G_HI, _G_LO, _P_RULE, pre, sub))
+                '　%s（%s）%s%s</div>'
+                % (dv, lab, _P_COLOR, pv.get("lane", ""), int(pv.get("nmove") or 0), exn,
+                   ("買い目は判定時に確定（締切前にオッズが動いても変えない・20倍未満と500倍以上は締切約5分前のオッズで外す）" if (_P_V259 and pv.get("boxes0"))
+                    else "買い目は締切%g〜%g分前のオッズで決定" % (_G_HI, _G_LO)), _P_RULE, pre, sub))
     if stt == "買い":
         tail = ""
         if str(pv.get("hit", "")) != "":
