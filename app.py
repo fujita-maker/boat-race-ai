@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v264(2026-12-08 藤田「買い目のタブに今まで出たのは今まで通り出走表に出して」): 今までの買い目の表・黄色い枠・結果は「出走表」のタブ（6艇の表の下）に戻し、「買い目」のタブは独自予想の上位20点だけにする（_FT_V264=False で v263 と同じ）。
 # v263(2026-12-08 藤田「タブになる買い目の中も独自の予想で２０個まで買い目と買い目のオッズを出して」): 買い目のタブの下に独自予想（実践データの着順確率）の3連単 上位20点を確率・オッズ・期待値つきで表示。表示だけ（_AI20_ON=False で消える）。
 # v262(2026-12-08 藤田「タブがわかりにくい　このサイトをもっとオシャレで見やすい高級な感じにしたい」): /final の見た目を黒紺×金・アイボリー・明朝の見出しに。タブは選んだものが黒地に金文字で大きく。表示だけ（_LUX_ON=False で v261 と同じ）。
 # v261(2026-12-08 藤田「出走表　オッズ　展開　もタブにあるでしょ…買い目は今のシステムの独自アルゴリズムで」): /final のカードを「出走表／オッズ／展開／買い目」のタブに。オッズ＝最新の3連単・2連単（買う目に色）、展開＝1M展開（実践データの1着確率×選手のコース別の決まり手）と枠別成績。表示だけ（_FT_ON=False で v260 と同じ）。決まり手は data/kimarite_stats.json（tools/kimarite_stats.py・course-stats.yml で毎晩）。
@@ -8140,6 +8141,8 @@ _FT_BUY_RE = re.compile(r'class="combo"[^>]*>(?:[^<]*?\s)?([1-6]-[1-6](?:-[1-6])
 #   「買い目」のタブの下に、独自予想（実践データの着順確率 v240・枠込み）で確率の高い3連単を20点まで、確率・最新オッズ・期待値つきで出す。
 #   表示だけ。実際に買う案（上の表）・判定・金額・台帳は変えない。_AI20_ON=False で消える。
 _AI20_ON = True
+# v264(2026-12-08 藤田「買い目のタブに今まで出たのは今まで通り出走表に出して」): 今までの買い目・黄色い枠・結果を出走表のタブに戻す。
+_FT_V264 = True
 _AI20_N = 20
 
 
@@ -8203,6 +8206,13 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
                 ai = '<div class="tsub">独自予想を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
         bar = '<div class="ftabs">%s</div>' % "".join(
             '<a class="t-%s" onclick="ftab(\'%s\')">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
+        if _FT_V264:   # v264: 今までの買い目・黄色い枠・結果は「出走表」のタブに戻す。「買い目」のタブは独自予想だけ
+            return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + kai + '</div>'
+                    + '<div class="ft-sec ft-odds">' + od + '</div>'
+                    + '<div class="ft-sec ft-ten">' + tn + '</div>'
+                    + '<div class="ft-sec ft-kai">' + (ai or '<div class="tsub" style="margin-top:4px">終わったレースは独自予想を出していません。</div>')
+                    + '<div class="tsub" style="margin-top:6px;font-size:11px">※実際に買う案の買い目は「出走表」のタブ（6艇の表の下）にあります。</div></div>'
+                    + '</div>')
         return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + '</div>'
                 + '<div class="ft-sec ft-odds">' + od + '</div>'
                 + '<div class="ft-sec ft-ten">' + tn + '</div>'
