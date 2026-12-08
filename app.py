@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v260(2026-12-08 藤田「2位だけ外す（1位＋3位以下）これで新しい案で買い目で今から出るようにして」): M案3点版は展示で1号艇が2位のときだけ見送る（1位・3位以下は買う）。台帳10/18〜12/8で 79R 的中56% 回収123.1%・上位3本除く100.8%（目安未達・後付け）。見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。_M3_V260=False で v259 と同じ。
 # v259(2026-12-07 藤田「変更しない方向で進めて」): P案3BOXは判定時（締切約10〜13分前）のオッズの並び＝仮の買い目をそのまま決定にする（締切約5分前に並びが変わっても買い目を変えない）。20倍未満・500倍以上の切りは今まで通り締切約5分前のオッズで行う。締切約5分前の並びで作った買い目は late に記録だけ取って比べる（_P_V259=False で v258 と同じ）。
 # v258(2026-12-06 藤田「これも記録だけにして」): P案3BOX 展示1号艇4位／P案2頭流し×1号艇B級／O案（検証中）／I案2着広げ（検証中）を④実弾の案 成績表から外し記録のみにする（_V258_REC=True）。O案は買い目・黄色い枠・①・通知にも出さない（判定・決定・台帳の記録は続ける）。
 # v257(2026-12-06 藤田「波乱の目　希少の目を今日買い目などを変更したが前のルールに戻して」「今日買い目に出たものはなかった事にシステムには表記して」): v255を止めて波乱BOX（希少・拡張版）を前のルール（展示1号艇4位以下×A級勝負×1〜9R×4艇確率50%・2連単BOX6点＋3連単BOX24点）に戻す。v255で判定した12/6の行は「取り消し（買っていない扱い）」にして金額・成績・通知に数えない（台帳は書き換えない）。
@@ -4864,6 +4865,24 @@ _M3_HEAD1 = True
 #   v239 の新M案（同じ条件・1点2,000円）は止める（_MX_LIVE=False）。False にすると v244 と同じ。
 _M3_EXGATE = True
 _M3_EXRANK = 3
+# ============ v260(2026-12-08 藤田「2位だけ外す（1位＋3位以下）これで新しい案で買い目で今から出るようにして」) ============
+#   M案3点版は「展示タイムで1号艇が2位」のときだけ見送る（1位・3位以下は買う）。金額は今まで通り1点5,000円×3点。
+#   根拠（実際の台帳 tri_render_ledger.csv.gz 10/18〜12/8・確率35%以上×3点とも1号艇頭・公式払戻＋未精算7本は最終オッズ）:
+#     展示1位 52R 回収128.7%（上位3本除く98.0%）／2位 24R 57.1%（26.9%）／3位以下 27R 112.3%（74.4%）
+#     1位＋3位以下 79R 的中56% 回収123.1%・上位3本除く100.8%（3期間 121/124/125%）。100R未満・台帳を見て切った条件＝目安未達。
+#   見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。
+_M3_V260 = True
+
+
+def _m3_exok(ex1):
+    """v245/v260: M案3点版を展示順位で買ってよいか。"""
+    if not _M3_EXGATE:
+        return True
+    if not isinstance(ex1, int):
+        return False
+    if _M3_V260:
+        return ex1 == 1 or ex1 >= _M3_EXRANK
+    return ex1 >= _M3_EXRANK
 # ============ v239(2026-11-30 藤田「今の３点M案もそのまま残して　新しいM案を実際の買い目で出して」) ============
 #   新M案＝M案3点版の買いのうち「展示タイムで1号艇が3位以下」のレースだけ。買い目は3点版と同じ上位3点・1点 _MX_UNIT 円。
 #   今のM案3点版（1点5,000円）はそのまま実弾で残す＝同じレースでは両方の金額を買う。
@@ -5029,11 +5048,11 @@ def _m_pick(rc, odds_map=None):
     _h1 = _m3_head1([c for c, _ in t3])   # v221
     _ok3 = (c3 >= _M3_TARGET and exok)
     _ex1 = _ex1_rank(rc)   # v239/v245
-    _exok3 = (not _M3_EXGATE) or (isinstance(_ex1, int) and _ex1 >= _M3_EXRANK)   # v245
+    _exok3 = _m3_exok(_ex1)   # v245/v260
     _base3 = (_ok3 and (_h1 or not _M3_HEAD1))
     mv["t3"] = {"cum": round(c3, 4), "ok": (_base3 and _exok3),   # 展示がそろっているときだけ / v221: 3点とも1号艇頭 / v245: 展示1号艇3位以下
                 "head1": _h1, "h1skip": bool(_ok3 and _M3_HEAD1 and not _h1),   # v221: 1号艇頭でないため見送った（記録のみ）
-                "exskip": bool(_base3 and not _exok3),   # v245: 展示で1号艇が1〜2位のため見送った（記録のみ）
+                "exskip": bool(_base3 and not _exok3),   # v245: 展示で1号艇が1〜2位のため見送った（v260〜 2位のため）（記録のみ）
                 "ex1": _ex1,   # v239: 展示での1号艇の順位
                 "picks": [{"combo": c, "p": round(p, 4), "odds": om.get(c),
                            "stake": (_M3_UNIT or max(100, int(round(_M_TOTAL * p / c3 / 100.0)) * 100))} for c, p in t3]}   # v216
@@ -5073,7 +5092,7 @@ def _m_cand(rc):
     c1, p1 = _m3_top(P)
     ok = c1 >= _M3_TARGET and (_m3_head1([p["combo"] for p in p1]) or not _M3_HEAD1)   # v221
     _e1 = _ex1_rank(rc)   # v245
-    if ok and _M3_EXGATE and not (isinstance(_e1, int) and _e1 >= _M3_EXRANK):
+    if ok and not _m3_exok(_e1):   # v260
         ok = False
     if _M3_HEAD1 and not _m3_head1([p["combo"] for p in p1]):
         return None
@@ -10618,10 +10637,10 @@ def _final_page_build():
                   '<span style="background:#1c7a38;color:#fff;border-radius:6px;padding:1px 8px">&#128994; 買い %d件（%s円）</span>'
                   '　的中 %d件・払戻 %s円</div>'
                   % (_M_COLOR, _M_COLOR, int(_M3_TARGET * 100), (("1点%s円×3点" % f"{_M3_UNIT:,}") if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}")), len(_mb), f"{int(_amt):,}", _hit, f"{int(_ret):,}"))
-            m8 += ('<div class="tsub" style="margin-top:6px;font-size:12px">'
+            m8 += (('<div class="tsub" style="margin-top:6px;font-size:12px">'
                    '自モデル（枠・全国勝率・展示タイム・級・ST など）で3連単120通りの確率を出し、上位3点の合計が%d%%以上で展示がそろったレースだけ買います。'
-                   '<b>v245から、展示タイムで1号艇が3位以下のときだけ買います</b>（1〜2位は記録のみ・9/1〜11/29で3位以下48R 回収120.6%%／1〜2位145R 約82%%）。'
-                   '判定は締切約12分前。</div>' % int(_M3_TARGET * 100))
+                   + ('<b>v260（12/8）から、展示タイムで1号艇が2位のときだけ見送ります</b>（1位・3位以下は買う・実際の台帳10/18〜12/8で 1位＋3位以下 79R 回収123.1%%／上位3本除く100.8%%、2位 24R 57.1%%・目安未達のため実弾50Rで見直し）。' if _M3_V260 else '<b>v245から、展示タイムで1号艇が3位以下のときだけ買います</b>（1〜2位は記録のみ・9/1〜11/29で3位以下48R 回収120.6%%／1〜2位145R 約82%%）。')
+                   + '判定は締切約12分前。</div>') % int(_M3_TARGET * 100))
             if _mb:
                 m8 += ('<table style="margin-top:8px"><tr><th></th><th>締切</th><th>場R</th><th>買い目（判定時オッズ・金額）</th>'
                        '<th>当たる確率</th><th>金額</th><th>結果</th></tr>')
@@ -10668,7 +10687,7 @@ def _final_page_build():
                                                                                   if (_MX_LIVE and _mx_norm(_t3).get("ok")) else "")   # v239
                         _live.append(c)
                     elif _t3.get("exskip"):   # v245
-                        _st = '<span class="tsub">見送り（展示で1号艇%s位＝3位以下のときだけ買う・判定で%.0f%%）</span>' % (_t3.get("ex1") or "?", _cum * 100)
+                        _st = '<span class="tsub">見送り（展示で1号艇%s位＝%s・判定で%.0f%%）</span>' % (_t3.get("ex1") or "?", ("2位のときは買わない" if _M3_V260 else "3位以下のときだけ買う"), _cum * 100)
                     else:
                         _st = '<span class="tsub">見送り（判定で%.0f%%）</span>' % (_cum * 100)
                 elif c["ok"]:
@@ -10677,7 +10696,7 @@ def _final_page_build():
                         _st += '　<b style="color:%s">&#127800; 新M案も見込み</b>' % _MX_COLOR
                     _live.append(c)
                 elif c["exok"] and c.get("exskip"):   # v245
-                    _st = '<span class="tsub">見送りの見込み（展示で1号艇%s位・3位以下のときだけ買う）</span>' % (c.get("ex1") or "?")
+                    _st = '<span class="tsub">見送りの見込み（展示で1号艇%s位・%s）</span>' % (c.get("ex1") or "?", ("2位のときは買わない" if _M3_V260 else "3位以下のときだけ買う"))
                 elif c["exok"]:
                     _st = '<span class="tsub">見送りの見込み（展示後%.0f%%）</span>' % (_cum * 100)
                 else:
