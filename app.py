@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v261(2026-12-08 藤田「出走表　オッズ　展開　もタブにあるでしょ…買い目は今のシステムの独自アルゴリズムで」): /final のカードを「出走表／オッズ／展開／買い目」のタブに。オッズ＝最新の3連単・2連単（買う目に色）、展開＝1M展開（実践データの1着確率×選手のコース別の決まり手）と枠別成績。表示だけ（_FT_ON=False で v260 と同じ）。決まり手は data/kimarite_stats.json（tools/kimarite_stats.py・course-stats.yml で毎晩）。
 # v260(2026-12-08 藤田「2位だけ外す（1位＋3位以下）これで新しい案で買い目で今から出るようにして」): M案3点版は展示で1号艇が2位のときだけ見送る（1位・3位以下は買う）。台帳10/18〜12/8で 79R 的中56% 回収123.1%・上位3本除く100.8%（目安未達・後付け）。見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。_M3_V260=False で v259 と同じ。
 # v259(2026-12-07 藤田「変更しない方向で進めて」): P案3BOXは判定時（締切約10〜13分前）のオッズの並び＝仮の買い目をそのまま決定にする（締切約5分前に並びが変わっても買い目を変えない）。20倍未満・500倍以上の切りは今まで通り締切約5分前のオッズで行う。締切約5分前の並びで作った買い目は late に記録だけ取って比べる（_P_V259=False で v258 と同じ）。
 # v258(2026-12-06 藤田「これも記録だけにして」): P案3BOX 展示1号艇4位／P案2頭流し×1号艇B級／O案（検証中）／I案2着広げ（検証中）を④実弾の案 成績表から外し記録のみにする（_V258_REC=True）。O案は買い目・黄色い枠・①・通知にも出さない（判定・決定・台帳の記録は続ける）。
@@ -7807,6 +7808,314 @@ def _pm_disk_save():
         print("[v213] 通算の覚えの保存失敗: %r" % (_e,), flush=True)
 
 
+# ============ v261(2026-12-08 藤田「出走表　オッズ　展開　もタブにあるでしょ　それがみやすいから　買い目は今のシステムの独自アルゴリズムで作成して　今までの案はそのまま買い目に出すよ」) ============
+#   /final のレースカードを「出走表／オッズ／展開／買い目」のタブで切り替える（ポセイドンのレースページの形）。表示だけ。
+#   ・出走表＝今までの6艇の表と進入（変更なし）／買い目＝今までのカードの買い目・黄色い枠・結果（変更なし）
+#   ・オッズ＝締切前に記録した最新の3連単（1着の艇ごと）と2連単。今のカードで買う目に色を付ける。
+#   ・展開＝1M展開（誰がどの決まり手で1着になるか）と枠別成績。1着の確率は実践データの着順確率（v240・枠込み）で、
+#     それを選手のコース別の決まり手の割合（data/kimarite_stats.json・tools/kimarite_stats.py が毎晩足す）で分けたもの。
+#   選んだタブは端末に覚えさせ、30秒ごとの自動更新の後も同じタブを出す。買い目・判定・台帳・通知は何も変えない。
+_FT_ON = True
+_KM_CACHE = {"d": None, "t": 0.0, "prior": None}
+_KM_K = 10.0   # 決まり手の割合を全体の平均に寄せる強さ（1着10回ぶん）
+_TRI_LAST = {}   # v261: (hd, jcd, rno) -> {"tri": {組: 倍}, "mins": 締切何分前, "ts": 時刻}
+_TRI_LAST_LOADED = set()
+_FT_INFO = {}   # v261: (jcd, rno) -> _boat_info の結果（その回の画面作りで出走表のタブが計算したもの）
+_FT_TABS = (("hyo", "&#128203; 出走表"), ("odds", "&#165; オッズ"), ("ten", "&#128202; 展開"), ("kai", "&#127919; 買い目"))
+_FT_CSS = (".ftabs{display:flex;gap:4px;margin:8px 0 4px;background:#eef1f5;border-radius:10px;padding:3px}"
+           ".ftabs a{flex:1;text-align:center;padding:6px 0;border-radius:8px;font-size:13px;color:#5c6b7a;cursor:pointer;"
+           "text-decoration:none;white-space:nowrap;user-select:none}"
+           "html:not([data-ft]) .ftabs a.t-hyo,html[data-ft=hyo] .ftabs a.t-hyo,html[data-ft=odds] .ftabs a.t-odds,"
+           "html[data-ft=ten] .ftabs a.t-ten,html[data-ft=kai] .ftabs a.t-kai{background:#fff;color:#1f5fa8;font-weight:800;"
+           "box-shadow:0 1px 2px rgba(0,0,0,.12)}"
+           "html:not([data-ft]) .ft-sec:not(.ft-hyo),html[data-ft=hyo] .ft-sec:not(.ft-hyo),html[data-ft=odds] .ft-sec:not(.ft-odds),"
+           "html[data-ft=ten] .ft-sec:not(.ft-ten),html[data-ft=kai] .ft-sec:not(.ft-kai){display:none}"
+           ".ftod{display:flex;flex-wrap:wrap;gap:6px}.ftod .blk{border:1px solid #e3e8ee;border-radius:8px;padding:3px 6px;min-width:96px}"
+           ".ftod .row{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.55}"
+           ".ftod .row.buy{background:#fff1b8;border-radius:4px;font-weight:800}"
+           ".ftten td,.ftten th{padding:2px 6px;font-size:12px;text-align:center;border-top:1px solid #eef1f4;font-variant-numeric:tabular-nums}"
+           ".ftten th{color:#8a97a5;font-weight:600}")
+_FT_HEAD_JS = ("<script>try{var _t=localStorage.getItem('ftab');if(_t)document.documentElement.setAttribute('data-ft',_t)}catch(e){}"
+               "function ftab(k){document.documentElement.setAttribute('data-ft',k);try{localStorage.setItem('ftab',k)}catch(e){}}</script>")
+
+
+def _tri_last_note(hd, jcd, rno, tri, mins):
+    """v261: 締切前の最新の3連単を覚える（オッズのタブ用）。"""
+    try:
+        if tri and mins is not None and float(mins) >= 0:
+            _TRI_LAST[(str(hd), int(jcd), int(rno))] = {"tri": dict(tri), "mins": float(mins), "ts": _tri_now().strftime("%H:%M")}
+    except Exception:
+        pass
+
+
+def _tri_last_get(hd, jcd, rno):
+    """v261: 覚えた3連単。入れ替え直後で無ければ、今日の記録ファイル（oddsts）から1回だけ読み直す。"""
+    k = (str(hd), int(jcd), int(rno))
+    if k in _TRI_LAST:
+        return _TRI_LAST[k]
+    if str(hd) not in _TRI_LAST_LOADED:
+        _TRI_LAST_LOADED.add(str(hd))
+        try:
+            p = _SNAP_PATH.format(hd=hd)
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as f:
+                    for line in f:
+                        if '"tri":{' not in line:
+                            continue
+                        try:
+                            j = json.loads(line)
+                        except Exception:
+                            continue
+                        m = j.get("mins")
+                        if not j.get("tri") or m is None or float(m) < 0:
+                            continue
+                        kk = (str(hd), int(j["jcd"]), int(j["rno"]))
+                        if kk not in _TRI_LAST or float(m) <= _TRI_LAST[kk]["mins"]:
+                            _TRI_LAST[kk] = {"tri": j["tri"], "mins": float(m), "ts": str(j.get("ts", ""))[11:16]}
+        except Exception as _e:
+            print("[v261 tri_last]", _e, flush=True)
+    return _TRI_LAST.get(k)
+
+
+def _km_stats():
+    """v261: data/kimarite_stats.json（GitHub の最新→無ければデプロイ時のファイル）。6時間キャッシュ。"""
+    now_ = time.time()
+    if _KM_CACHE["d"] is not None and now_ - _KM_CACHE["t"] < 6 * 3600:
+        return _KM_CACHE["d"]
+    d = None
+    try:
+        d = _gh_json("kimarite_stats.json")
+    except Exception:
+        d = None
+    if not d:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kimarite_stats.json"), encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = None
+    if d and d.get("stats"):
+        K = d.get("keys") or []
+        pri = {}
+        for cs in d["stats"].values():
+            for c, v in cs.items():
+                t = pri.setdefault(c, [0] * len(K))
+                for i, x in enumerate(v[:len(K)]):
+                    t[i] += x
+        _KM_CACHE["prior"] = {c: dict(zip(K, v)) for c, v in pri.items()}
+        d = dict(d, _idx={k: i for i, k in enumerate(K)})
+    _KM_CACHE["d"] = d or {}
+    _KM_CACHE["t"] = now_
+    return _KM_CACHE["d"]
+
+
+def _km_row(tb, course):
+    """v261: 選手のそのコースの決まり手の集計 dict（無ければ 0 の dict）。"""
+    d = _km_stats() or {}
+    K = d.get("keys") or []
+    v = ((d.get("stats") or {}).get(str(tb)) or {}).get(str(int(course))) or []
+    return {k: (v[i] if i < len(v) else 0) for i, k in enumerate(K)}
+
+
+_KM_TECH = {1: (("nige", "イン逃げ"), ("other", "抜き・恵まれ")),
+            2: (("sashi", "差し"), ("makuri", "まくり"), ("other", "抜き・恵まれ")),
+            3: (("makuri", "まくり"), ("msashi", "まくり差し"), ("sashi", "差し"), ("other", "抜き・恵まれ"))}
+
+
+def _km_techs(course):
+    return _KM_TECH.get(int(course), _KM_TECH[3])
+
+
+def _ft_names(rc):
+    out = {}
+    try:
+        ents = []
+        _collect_with_key(rc, "national_win_rate", ents)
+        for e in ents:
+            n = int(e.get("entry_number") or 0)
+            if 1 <= n <= 6:
+                out[n] = str(e.get("name") or "").replace("　", " ").split(" ")[0]
+    except Exception:
+        pass
+    return out
+
+
+def _ft_chip(f):
+    bg, fg, bd = _BOAT_BG[int(f)]
+    return ('<span style="display:inline-block;width:18px;height:18px;line-height:18px;border-radius:4px;text-align:center;'
+            'font-weight:800;font-size:11px;background:%s;color:%s;border:1px solid %s">%d</span>' % (bg, fg, bd, int(f)))
+
+
+def _ft_tenkai_html(rc, info=None):
+    """v261: 1M展開（誰がどの決まり手で1着か）と枠別成績。表示だけ。"""
+    if rc is None:
+        return '<div class="tsub">出走表が取れていません</div>'
+    info = info if info else _boat_info(rc)
+    if len(info) != 6:
+        return '<div class="tsub">出走表が取れていません</div>'
+    km = _km_stats() or {}
+    pri = _KM_CACHE.get("prior") or {}
+    if not km.get("stats") or not pri:
+        return '<div class="tsub">決まり手の集計（kimarite_stats.json）が読めませんでした</div>'
+    names = _ft_names(rc)
+    crs = {f: int((info.get(f) or {}).get("course") or f) for f in range(1, 7)}
+    ex_known = all((info.get(f) or {}).get("course") for f in range(1, 7))
+    p1 = {}
+    for f in range(1, 7):
+        jb = (info.get(f) or {}).get("jb")
+        try:
+            p1[f] = float(jb[0]) if jb else None
+        except Exception:
+            p1[f] = None
+    if any(v is None for v in p1.values()):   # 実践データの確率が無いときは、コース全体の1着率で代わりにする
+        for f in range(1, 7):
+            pc = pri.get(str(crs[f])) or {}
+            p1[f] = (pc.get("w", 0) / pc["n"]) if pc.get("n") else 1 / 6.0
+        _src = "コース全体の1着率"
+    else:
+        _src = "実践データの1着確率（枠込み）"
+    s = sum(p1.values()) or 1.0
+    p1 = {f: v / s for f, v in p1.items()}
+    scen = []
+    for f in range(1, 7):
+        c = crs[f]; tb = (info.get(f) or {}).get("toban")
+        me = _km_row(tb, c) if tb else {}
+        pc = pri.get(str(c)) or {}
+        techs = _km_techs(c)
+        pw = sum(pc.get(k, 0) for k, _ in techs) or 1
+        mw = sum(me.get(k, 0) for k, _ in techs)
+        for k, lab in techs:
+            sh = (me.get(k, 0) + _KM_K * pc.get(k, 0) / pw) / (mw + _KM_K)
+            scen.append((p1[f] * sh, f, lab))
+    scen.sort(key=lambda x: -x[0])
+    top = scen[:5]
+    rest = max(0.0, 1.0 - sum(x[0] for x in top))
+    t0 = top[0][0] if top else 0
+    rel = ("堅い" if t0 >= 0.55 else "やや堅い" if t0 >= 0.40 else "やや混戦" if t0 >= 0.25 else "混戦")
+    relc = {"堅い": "#1c7a38", "やや堅い": "#4a8f3c", "やや混戦": "#b8860b", "混戦": "#b23b3b"}[rel]
+    h = ('<div style="margin-top:4px"><b>1M展開</b>　信頼度 <b style="color:%s">%s</b>'
+         '<span class="tsub">　進入 %s</span></div>'
+         % (relc, rel, ("%s（展示）" % "-".join(str(f) for f in sorted(range(1, 7), key=lambda g: crs[g])) if ex_known else "枠なりと仮定（展示前）")))
+    h += '<div style="margin-top:4px">'
+    for pr, f, lab in top:
+        w = max(2, int(round(pr * 100 * 2.2)))
+        h += ('<div style="display:flex;align-items:center;gap:6px;margin:2px 0;font-size:13px">%s'
+              '<span style="min-width:132px">%s の%s</span>'
+              '<span style="display:inline-block;height:10px;width:%dpx;background:%s;border-radius:3px"></span>'
+              '<b style="font-variant-numeric:tabular-nums">%.0f%%</b></div>'
+              % (_ft_chip(f), _html_mod.escape(names.get(f, "")), lab, w, _BOAT_BG[f][0] if f != 1 else "#9aa7b4", pr * 100))
+    h += '<div class="tsub" style="margin:2px 0 0 24px">その他 %.0f%%</div></div>' % (rest * 100)
+    # 枠別成績（そのコースでの選手の成績）
+    rows = [("進入回数", None), ("1着率", "w"), ("逃げ率／逃がし率", "ng"), ("差され率", "sasare"), ("まくられ率", "makurare"),
+            ("差し率", "sashi"), ("まくり率", "mk"), ("2連対率", "t2")]
+    cells = {}
+    for f in range(1, 7):
+        c = crs[f]; tb = (info.get(f) or {}).get("toban")
+        me = _km_row(tb, c) if tb else {}
+        n = me.get("n", 0)
+        def r_(x, _n=n):
+            return ('%d%%' % round(x * 100.0 / _n)) if _n else '—'
+        cells[f] = {None: ('%dコース<br><span class="tsub">%d回</span>' % (c, n)),
+                    "w": r_(me.get("w", 0)),
+                    "ng": (r_(me.get("nige", 0)) if c == 1 else r_(me.get("nigasi", 0))),
+                    "sasare": (r_(me.get("sasare", 0)) if c == 1 else '<span class="tsub">—</span>'),
+                    "makurare": (r_(me.get("makurare", 0)) if c == 1 else '<span class="tsub">—</span>'),
+                    "sashi": ('<span class="tsub">—</span>' if c == 1 else r_(me.get("sashi", 0))),
+                    "mk": ('<span class="tsub">—</span>' if c == 1 else r_(me.get("makuri", 0) + me.get("msashi", 0))),
+                    "t2": r_(me.get("t2", 0))}
+    h += ('<div style="overflow-x:auto;margin-top:8px"><table class="ftten" style="border-collapse:collapse">'
+          '<tr><th style="text-align:left">枠別成績</th>%s</tr>' % "".join('<th>%s</th>' % _ft_chip(f) for f in range(1, 7)))
+    for lab, k in rows:
+        h += '<tr><th style="text-align:left;white-space:nowrap">%s</th>%s</tr>' % (lab, "".join('<td>%s</td>' % cells[f][k] for f in range(1, 7)))
+    h += '</table></div>'
+    h += ('<div class="tsub" style="margin-top:4px;font-size:11px">※1着の確率は%s。それを選手のそのコースでの決まり手の割合'
+          '（集計 %s〜%s・少ない回数は全体の平均に寄せる）で分けたもの。逃げ率は1コース、逃がし率は2コース以上で1コースに逃げられた割合。'
+          '表示だけで、買い目には使っていません。</div>'
+          % (_src, str(km.get("start", ""))[:4] + "/" + str(km.get("start", ""))[4:6] + "/" + str(km.get("start", ""))[6:],
+             str(km.get("asof", ""))[:4] + "/" + str(km.get("asof", ""))[4:6] + "/" + str(km.get("asof", ""))[6:]))
+    return h
+
+
+def _ft_odds_html(hd, jcd, rno, buys):
+    """v261: 3連単（1着の艇ごと）と2連単の最新オッズ。buys＝このカードで買う目（色を付ける）。"""
+    t = _tri_last_get(hd, jcd, rno)
+    buys = set(buys or ())
+    h = ""
+    if t and t.get("tri"):
+        tri = t["tri"]
+        h += ('<div style="margin-top:4px"><b>3連単</b><span class="tsub">　締切%.0f分前（%s）時点・<span style="background:#fff1b8;padding:0 3px">黄色</span>＝このレースで買う目</span></div>'
+              % (t.get("mins") or 0, t.get("ts") or ""))
+        h += '<div class="ftod" style="margin-top:4px">'
+        for a in range(1, 7):
+            rows = []
+            for b in range(1, 7):
+                for c in range(1, 7):
+                    if len({a, b, c}) < 3:
+                        continue
+                    cb = "%d-%d-%d" % (a, b, c)
+                    o = _fnum(tri.get(cb))
+                    col = ("color:#b23b3b;font-weight:800" if 0 < o < 10 else ("color:#8a97a5" if o >= 100 else ""))
+                    rows.append('<div class="row%s"><span>%d-%d</span><span style="%s">%s</span></div>'
+                                % (" buy" if cb in buys else "", b, c, col, ("%.1f" % o) if o else "—"))
+            h += '<div class="blk"><div style="text-align:center;margin:2px 0">%s</div>%s</div>' % (_ft_chip(a), "".join(rows))
+        h += '</div>'
+    else:
+        h += '<div class="tsub" style="margin-top:4px">3連単のオッズはまだ記録されていません（締切20分前ごろから記録）。</div>'
+    e = _EX_LAST.get((str(hd), int(jcd), int(rno))) if isinstance(_EX_LAST, dict) else None
+    if e and e.get("ex"):
+        ex = e["ex"]
+        h += ('<div style="margin-top:8px"><b>2連単</b><span class="tsub">　締切%.0f分前（%s）時点</span></div><div class="ftod" style="margin-top:4px">'
+              % (e.get("mins") or 0, e.get("ts") or ""))
+        for a in range(1, 7):
+            rows = []
+            for b in range(1, 7):
+                if a == b:
+                    continue
+                cb = "%d-%d" % (a, b)
+                o = _fnum(ex.get(cb))
+                rows.append('<div class="row%s"><span>%d</span><span>%s</span></div>' % (" buy" if cb in buys else "", b, ("%.1f" % o) if o else "—"))
+            h += '<div class="blk"><div style="text-align:center;margin:2px 0">%s</div>%s</div>' % (_ft_chip(a), "".join(rows))
+        h += '</div>'
+    return h
+
+
+_FT_BUY_RE = re.compile(r'class="combo"[^>]*>(?:[^<]*?\s)?([1-6]-[1-6](?:-[1-6])?)\s*<')
+
+
+def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
+    """v261: できあがったカード h を「出走表／オッズ／展開／買い目」のタブに組み替える。失敗したら元のまま。"""
+    if not _FT_ON or "<!--FTX-->" not in h or "<!--FTB-->" not in h:
+        return h.replace("<!--FTX-->", "").replace("<!--FTB-->", "")
+    try:
+        head, rest = h.split("<!--FTX-->", 1)
+        hyo, kai = rest.split("<!--FTB-->", 1)
+        if kai.endswith("</div>"):
+            kai = kai[:-6]
+        buys = set()
+        i0 = kai.find("<table><tr><th>案</th>")
+        if i0 >= 0:
+            i1 = kai.find("</table>", i0)
+            buys = set(_FT_BUY_RE.findall(kai[i0:(i1 if i1 > 0 else len(kai))]))
+        try:   # 終わったレースは画面を軽くするためオッズを出さない
+            od = (_ft_odds_html(hd, jcd, rno, buys) if not settled else
+                  '<div class="tsub" style="margin-top:4px">終わったレースです。最終オッズは「買い目」の結果の行にあります。</div>')
+        except Exception as _e:
+            od = '<div class="tsub">オッズを出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
+        try:
+            tn = _ft_tenkai_html(rc, _FT_INFO.get((int(jcd), int(rno))))
+        except Exception as _e:
+            tn = '<div class="tsub">展開を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
+        bar = '<div class="ftabs">%s</div>' % "".join(
+            '<a class="t-%s" onclick="ftab(\'%s\')">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
+        return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + '</div>'
+                + '<div class="ft-sec ft-odds">' + od + '</div>'
+                + '<div class="ft-sec ft-ten">' + tn + '</div>'
+                + '<div class="ft-sec ft-kai">' + (kai.strip() or '<div class="tsub" style="margin-top:4px">このレースで買う案はありません。</div>') + '</div>'
+                + '</div>')
+    except Exception as _e:
+        print("[v261 ft_wrap]", _e, flush=True)
+        return h.replace("<!--FTX-->", "").replace("<!--FTB-->", "")
+
+
 def _final_page_build():
     now = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
     hd = now.strftime("%Y%m%d")
@@ -8517,12 +8826,12 @@ def _final_page_build():
         ".stars{color:#b8860b;font-size:16px}.tsub{color:#5c6b7a;font-size:12px}"
         ".ct{font-weight:700}.combo{font-weight:700}"
         ".kpi{display:flex;gap:14px;flex-wrap:wrap}.kpi div{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:10px 14px;min-width:120px}"
-        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS
+        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS + (_FT_CSS if _FT_ON else "")
     head = ('<!doctype html><html lang="ja"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="refresh" content="30">'   # v211: 60→30秒（決定を早く見せる）
-            '<title>締切5分前 最終判定</title><style>%s</style></head><body>'
-            '<h1>&#128337; 締切5分前 自動判定（A案・B案・C案）</h1>' % css)
+            '<title>締切5分前 最終判定</title><style>%s</style>%s</head><body>'
+            '<h1>&#128337; 締切5分前 自動判定（A案・B案・C案）</h1>' % (css, _FT_HEAD_JS if _FT_ON else ""))
     bar = ('<div class="bar"><a href="/final">&#8635; 最新に更新</a>'
            '<a class="g" href="/trifecta">手動で1レース判定</a>'
            '<a class="g" href="/today">今日の高オッズEV</a>'
@@ -9299,6 +9608,8 @@ def _final_page_build():
         #   出走表が取れるレースは、全カード・①の行とも 6艇の表（_boat6_table）＋展示進入で出す。
         _inf = _boat_info(rc) if (rc is not None and _BOAT6_ALL) else {}
         if _inf:
+            _FT_INFO[(int(jcd), int(rno))] = _inf   # v261: 展開のタブで使い回す（_boat_info をもう一度計算しない）
+        if _inf:
             ld0 = None
             try:
                 ld0 = _lane_desc(rc, bi) if len(ex) >= 4 else None
@@ -9425,7 +9736,7 @@ def _final_page_build():
         h += '<div><span class="ct">%s %sR</span> <span class="tsub">締切%s・判定%s</span></div>' % (
             ven(r.get("jcd")), r.get("rno"), r.get("closed_at", ""), str(r.get("ts", ""))[11:16])
         h += '<div>%s</div></div>' % badge
-        h += _ex_line(r)   # v79: 展示タイム(6艇)＋展示進入を全レースのカードに表示
+        h += '<!--FTX-->' + _ex_line(r) + '<!--FTB-->'   # v79: 展示タイム(6艇)＋展示進入を全レースのカードに表示 / v261: タブの区切り
         if isbuy:
             _tot = 0.0
             h += '<table><tr><th>案</th><th>買い目</th><th>オッズ</th><th>金額</th><th>的中時払戻（判定時オッズ）</th></tr>'
@@ -9857,6 +10168,14 @@ def _final_page_build():
                               '<div class="fhead"><div><span style="background:#1c7a38;color:#fff;border-radius:6px;'
                               'padding:2px 8px;font-weight:800;margin-right:6px">&#127919; 的中</span>', 1)
         h += '</div>'
+        if _FT_ON:   # v261: タブに組み替え
+            try:
+                _rc_ft = find_race(_rare_data, int(r.get("jcd")), int(r.get("rno"))) if _rare_data is not None else None
+            except Exception:
+                _rc_ft = None
+            h = _ft_wrap(h, r.get("date") or hd, r.get("jcd"), r.get("rno"), _rc_ft, settled=(r.get("status") == "settled"))
+        else:
+            h = h.replace("<!--FTX-->", "").replace("<!--FTB-->", "")
         return h
 
     if not today:
@@ -15030,6 +15349,7 @@ def _snap_take(hd, jcd, rno, closed, slot, mins):
     bi = fetch_beforeinfo_text(jcd, rno, hd) if str(slot) in _SNAP_BI_SLOTS else None
     if not (wp or ex or tri or bi):
         return False
+    _tri_last_note(hd, jcd, rno, tri, mins)   # v261: オッズのタブ用
     if ex and mins is not None and mins >= 0:   # v243: 締切前の最新の2連単を覚える（1-2・1-3・1-4の表示用）
         try:
             _EX_LAST[(str(hd), int(jcd), int(rno))] = {"ex": dict(ex), "mins": float(mins), "ts": _tri_now().strftime("%H:%M")}
