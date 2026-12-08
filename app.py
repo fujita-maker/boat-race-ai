@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v262(2026-12-08 藤田「タブがわかりにくい　このサイトをもっとオシャレで見やすい高級な感じにしたい」): /final の見た目を黒紺×金・アイボリー・明朝の見出しに。タブは選んだものが黒地に金文字で大きく。表示だけ（_LUX_ON=False で v261 と同じ）。
 # v261(2026-12-08 藤田「出走表　オッズ　展開　もタブにあるでしょ…買い目は今のシステムの独自アルゴリズムで」): /final のカードを「出走表／オッズ／展開／買い目」のタブに。オッズ＝最新の3連単・2連単（買う目に色）、展開＝1M展開（実践データの1着確率×選手のコース別の決まり手）と枠別成績。表示だけ（_FT_ON=False で v260 と同じ）。決まり手は data/kimarite_stats.json（tools/kimarite_stats.py・course-stats.yml で毎晩）。
 # v260(2026-12-08 藤田「2位だけ外す（1位＋3位以下）これで新しい案で買い目で今から出るようにして」): M案3点版は展示で1号艇が2位のときだけ見送る（1位・3位以下は買う）。台帳10/18〜12/8で 79R 的中56% 回収123.1%・上位3本除く100.8%（目安未達・後付け）。見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。_M3_V260=False で v259 と同じ。
 # v259(2026-12-07 藤田「変更しない方向で進めて」): P案3BOXは判定時（締切約10〜13分前）のオッズの並び＝仮の買い目をそのまま決定にする（締切約5分前に並びが変わっても買い目を変えない）。20倍未満・500倍以上の切りは今まで通り締切約5分前のオッズで行う。締切約5分前の並びで作った買い目は late に記録だけ取って比べる（_P_V259=False で v258 と同じ）。
@@ -7839,6 +7840,54 @@ _FT_HEAD_JS = ("<script>try{var _t=localStorage.getItem('ftab');if(_t)document.d
                "function ftab(k){document.documentElement.setAttribute('data-ft',k);try{localStorage.setItem('ftab',k)}catch(e){}}</script>")
 
 
+# ============ v262(2026-12-08 藤田「タブがわかりにくい　このサイトをもっとオシャレで見やすい高級な感じにしたい」) ============
+#   /final の見た目だけを変える（黒に近い紺×金・アイボリーの背景・見出しは明朝体・カードは白に柔らかい影・タブは選んだものが黒地に金文字）。
+#   6艇の表・棒グラフ・艇番の色・数字は変えない。_LUX_ON=False で v261 と同じ見た目。
+_LUX_ON = True
+_LUX_CSS = """
+body.hx{background:#f5f2ec;color:#1c1e25;font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN","BIZ UDPGothic","Noto Sans JP",sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:.01em}
+body.hx .hx-head{background:linear-gradient(135deg,#121419 0%,#1f222b 60%,#2a2620 100%);color:#efe6d4;border-bottom:0;box-shadow:inset 0 -1px 0 #b8955a,0 10px 30px rgba(18,20,25,.18);padding:22px 32px 20px}
+body.hx .hx-h1{font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;font-size:26px;font-weight:600;letter-spacing:.08em;color:#f3ead7}
+body.hx .hx-sub{color:#a99f8c;font-size:12px;letter-spacing:.04em}
+body.hx .hx-kpis span{color:#a99f8c;font-size:10.5px;letter-spacing:.12em}
+body.hx .hx-kpis b{color:#e8d7ae;font-family:"SF Mono",ui-monospace,Menlo,monospace;font-weight:600;font-size:24px}
+body.hx .hx-kpis b.hx-minus{color:#f19a8c}
+body.hx .hx-kpis b.hx-plus{color:#16181e;background:linear-gradient(135deg,#e9d6a6,#c8a463);border-radius:6px;padding:0 8px}
+body.hx .hx-nav a{background:rgba(255,255,255,.04);color:#e9dcc0;border:1px solid rgba(216,193,147,.45);border-radius:999px;padding:9px 16px;font-weight:600;letter-spacing:.04em;transition:all .15s}
+body.hx .hx-nav a:hover{background:rgba(216,193,147,.14)}
+body.hx .hx-nav a.hx-btn{background:linear-gradient(135deg,#e2cb95,#b8955a);color:#16181e;border-color:transparent}
+body.hx .hx-main{max-width:1280px;padding:24px 28px 56px}
+body.hx .hx-sec{margin-top:34px}
+body.hx .hx-sec h2{font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;font-weight:600;font-size:22px;letter-spacing:.06em;color:#1c1e25;padding-left:14px;border-left:3px solid #b8955a;line-height:1.3}
+body.hx .hx-sec h2 small{font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif;color:#8b8476;letter-spacing:0}
+body.hx .hx-list,body.hx .hx-tablewrap,body.hx .hx-wcard{background:#fff;border:1px solid #e6dfd2;border-radius:16px;box-shadow:0 1px 2px rgba(28,30,37,.04),0 10px 28px rgba(28,30,37,.05)}
+body.hx .hx-row{border-top:1px solid #efe9de}
+body.hx .hx-buy{background:linear-gradient(90deg,#fbf2dd,#fffaf0);box-shadow:inset 4px 0 0 #b8955a}
+body.hx .hx-skiprow{background:#f6f4f0;color:#8b8476}
+body.hx .hx-st-buy{color:#8a6a2c}
+body.hx table.hx-table th{background:#f3eee4;color:#6b6457;letter-spacing:.06em}
+body.hx table.hx-table td{border-bottom:1px solid #f0ebe1}
+body.hx details.hx-fold{background:#fff;border:1px solid #e6dfd2;border-radius:16px;box-shadow:0 1px 2px rgba(28,30,37,.04),0 10px 28px rgba(28,30,37,.05)}
+body.hx details.hx-fold>summary b{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-weight:600;letter-spacing:.06em}
+body.hx .fcard{background:#fff;border:1px solid #e6dfd2;border-radius:18px;padding:18px 20px 16px;margin-top:16px;box-shadow:0 1px 2px rgba(28,30,37,.04),0 12px 32px rgba(28,30,37,.06)}
+body.hx .fcard .ct{font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;font-size:21px;font-weight:600;letter-spacing:.06em}
+body.hx .fcard .big{font-size:18px;letter-spacing:.06em}
+body.hx .fcard .big.buy{color:#fff;background:linear-gradient(135deg,#2f7d52,#1f5c3b);padding:5px 14px;border-radius:999px;box-shadow:0 4px 12px rgba(31,92,59,.25)}
+body.hx .fcard .big.skip{color:#9a9386;background:#f3f0ea;padding:5px 14px;border-radius:999px;font-weight:600}
+body.hx .ftabs{display:flex;gap:0;margin:14px 0 10px;background:#f3efe7;border:1px solid #e6dfd2;border-radius:14px;padding:4px}
+body.hx .ftabs a{flex:1;text-align:center;padding:10px 0;border-radius:10px;font-size:14px;font-weight:700;color:#6b6457;letter-spacing:.06em;transition:background .15s,color .15s}
+body.hx .ftabs a:hover{background:rgba(184,149,90,.12);color:#1c1e25}
+html:not([data-ft]) body.hx .ftabs a.t-hyo,html[data-ft=hyo] body.hx .ftabs a.t-hyo,html[data-ft=odds] body.hx .ftabs a.t-odds,html[data-ft=ten] body.hx .ftabs a.t-ten,html[data-ft=kai] body.hx .ftabs a.t-kai{background:linear-gradient(135deg,#1c1e25,#30333d);color:#ead9b0;box-shadow:0 4px 12px rgba(28,30,37,.25),inset 0 -2px 0 #b8955a}
+body.hx .ftod .blk{border-color:#ece6db;border-radius:12px;background:#fffdf9}
+body.hx .ftod .row.buy{background:linear-gradient(90deg,#f4e2b4,#fbf1d6)}
+body.hx .nvbar{background:rgba(245,242,236,.92);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-bottom:1px solid #e6dfd2}
+body.hx .nvbar button,body.hx .nvbar select{border:1px solid #b8955a;color:#6e5426;background:#fff;border-radius:999px;font-weight:700}
+body.hx .nvbar button.pri{background:linear-gradient(135deg,#1c1e25,#30333d);color:#ead9b0;border-color:#1c1e25}
+body.hx .nvfab{background:linear-gradient(135deg,#1c1e25,#30333d);color:#ead9b0;box-shadow:0 8px 24px rgba(28,30,37,.35),inset 0 -2px 0 #b8955a;border-radius:999px}
+body.hx .fcard.nvnext{outline:2px solid #b8955a;outline-offset:3px}
+"""
+
+
 def _tri_last_note(hd, jcd, rno, tri, mins):
     """v261: 締切前の最新の3連単を覚える（オッズのタブ用）。"""
     try:
@@ -8826,7 +8875,7 @@ def _final_page_build():
         ".stars{color:#b8860b;font-size:16px}.tsub{color:#5c6b7a;font-size:12px}"
         ".ct{font-weight:700}.combo{font-weight:700}"
         ".kpi{display:flex;gap:14px;flex-wrap:wrap}.kpi div{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:10px 14px;min-width:120px}"
-        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS + (_FT_CSS if _FT_ON else "")
+        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS + (_FT_CSS if _FT_ON else "") + (_LUX_CSS if _LUX_ON else "")
     head = ('<!doctype html><html lang="ja"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="refresh" content="30">'   # v211: 60→30秒（決定を早く見せる）
