@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v263(2026-12-08 藤田「タブになる買い目の中も独自の予想で２０個まで買い目と買い目のオッズを出して」): 買い目のタブの下に独自予想（実践データの着順確率）の3連単 上位20点を確率・オッズ・期待値つきで表示。表示だけ（_AI20_ON=False で消える）。
 # v262(2026-12-08 藤田「タブがわかりにくい　このサイトをもっとオシャレで見やすい高級な感じにしたい」): /final の見た目を黒紺×金・アイボリー・明朝の見出しに。タブは選んだものが黒地に金文字で大きく。表示だけ（_LUX_ON=False で v261 と同じ）。
 # v261(2026-12-08 藤田「出走表　オッズ　展開　もタブにあるでしょ…買い目は今のシステムの独自アルゴリズムで」): /final のカードを「出走表／オッズ／展開／買い目」のタブに。オッズ＝最新の3連単・2連単（買う目に色）、展開＝1M展開（実践データの1着確率×選手のコース別の決まり手）と枠別成績。表示だけ（_FT_ON=False で v260 と同じ）。決まり手は data/kimarite_stats.json（tools/kimarite_stats.py・course-stats.yml で毎晩）。
 # v260(2026-12-08 藤田「2位だけ外す（1位＋3位以下）これで新しい案で買い目で今から出るようにして」): M案3点版は展示で1号艇が2位のときだけ見送る（1位・3位以下は買う）。台帳10/18〜12/8で 79R 的中56% 回収123.1%・上位3本除く100.8%（目安未達・後付け）。見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。_M3_V260=False で v259 と同じ。
@@ -7835,7 +7836,11 @@ _FT_CSS = (".ftabs{display:flex;gap:4px;margin:8px 0 4px;background:#eef1f5;bord
            ".ftod .row{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.55}"
            ".ftod .row.buy{background:#fff1b8;border-radius:4px;font-weight:800}"
            ".ftten td,.ftten th{padding:2px 6px;font-size:12px;text-align:center;border-top:1px solid #eef1f4;font-variant-numeric:tabular-nums}"
-           ".ftten th{color:#8a97a5;font-weight:600}")
+           ".ftten th{color:#8a97a5;font-weight:600}"
+           ".ftai{margin-top:12px;border-top:1px dashed #d9d2c4;padding-top:10px}.ftai-h{font-weight:800;font-size:14px;margin-bottom:4px}"
+           ".ftai-t{border-collapse:collapse;width:auto;margin:0}.ftai-t th,.ftai-t td{padding:3px 10px;font-size:12.5px;text-align:right;border-bottom:1px solid #f0ebe1;font-variant-numeric:tabular-nums}"
+           ".ftai-t th{color:#8a97a5;font-weight:600;font-size:11px}.ftai-t td span+span{margin-left:2px}.ftai-buy td{background:#fbf1d6;font-weight:700}"
+           ".ftai-tag{display:inline-block;margin-left:6px;font-size:10px;font-weight:800;color:#fff;background:#1f5c3b;border-radius:999px;padding:1px 7px;vertical-align:middle}")
 _FT_HEAD_JS = ("<script>try{var _t=localStorage.getItem('ftab');if(_t)document.documentElement.setAttribute('data-ft',_t)}catch(e){}"
                "function ftab(k){document.documentElement.setAttribute('data-ft',k);try{localStorage.setItem('ftab',k)}catch(e){}}</script>")
 
@@ -8130,6 +8135,43 @@ def _ft_odds_html(hd, jcd, rno, buys):
 _FT_BUY_RE = re.compile(r'class="combo"[^>]*>(?:[^<]*?\s)?([1-6]-[1-6](?:-[1-6])?)\s*<')
 
 
+
+# ============ v263(2026-12-08 藤田「タブになる買い目の中も独自の予想で２０個まで買い目と買い目のオッズを出して」) ============
+#   「買い目」のタブの下に、独自予想（実践データの着順確率 v240・枠込み）で確率の高い3連単を20点まで、確率・最新オッズ・期待値つきで出す。
+#   表示だけ。実際に買う案（上の表）・判定・金額・台帳は変えない。_AI20_ON=False で消える。
+_AI20_ON = True
+_AI20_N = 20
+
+
+def _ft_ai20_html(hd, jcd, rno, info, buys):
+    """v263: 独自予想の3連単 上位20点（確率・オッズ・期待値）。"""
+    P = ((info or {}).get(1) or {}).get("_jbP") if info else None
+    if not P:
+        return ('<div class="ftai"><div class="ftai-h">独自予想 <span class="tsub">上位%d点</span></div>'
+                '<div class="tsub">展示前のため、まだ予想が出せません（展示がそろうと出ます）。</div></div>' % _AI20_N)
+    t = _tri_last_get(hd, jcd, rno) or {}
+    tri = t.get("tri") or {}
+    top = sorted(((k, float(v)) for k, v in P.items() if v), key=lambda kv: -kv[1])[:_AI20_N]
+    cum = 0.0
+    rows = []
+    for i, (cb, pr) in enumerate(top, 1):
+        cum += pr
+        o = _fnum(tri.get(cb))
+        ev = (pr * o) if o else None
+        evs = ("—" if ev is None else ('<b style="color:#1f5c3b">%.2f</b>' % ev if ev >= 1.0 else "%.2f" % ev))
+        a, b, c = cb.split("-")
+        cs = "".join(_ft_chip(int(x)) for x in (a, b, c))
+        rows.append('<tr%s><td class="tsub">%d</td><td style="text-align:left;white-space:nowrap">%s%s</td><td>%.1f%%</td><td>%s</td><td>%s</td><td class="tsub">%.0f%%</td></tr>'
+                    % (' class="ftai-buy"' if cb in buys else "", i, cs, ('<span class="ftai-tag">買い</span>' if cb in buys else ""),
+                       pr * 100, (("%.1f倍" % o) if o else "—"), evs, cum * 100))
+    od = (("締切%.0f分前（%s）のオッズ" % (t.get("mins") or 0, t.get("ts") or "")) if tri else "オッズはまだ記録されていません")
+    return ('<div class="ftai"><div class="ftai-h">独自予想 <span class="tsub">確率の高い3連単 上位%d点・%s</span></div>'
+            '<div style="overflow-x:auto"><table class="ftai-t"><tr><th>順</th><th style="text-align:left">買い目</th><th>確率</th><th>オッズ</th><th>期待値</th><th>累計</th></tr>%s</table></div>'
+            '<div class="tsub" style="font-size:11px;margin-top:4px">※確率は実践データの着順確率（枠込み・展示を反映）。期待値＝確率×オッズ（1.00以上が緑）。累計＝上から足した当たる確率。'
+            '期待値は目安で、過去の検証（12/6）では期待値で選ぶ買い方は長期で回収100%%を超えていません。表示だけで、実際に買う案（上の表）とは別です。「買い」の印は今のカードで実際に買う目。</div></div>'
+            % (_AI20_N, od, "".join(rows)))
+
+
 def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
     """v261: できあがったカード h を「出走表／オッズ／展開／買い目」のタブに組み替える。失敗したら元のまま。"""
     if not _FT_ON or "<!--FTX-->" not in h or "<!--FTB-->" not in h:
@@ -8153,12 +8195,18 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
             tn = _ft_tenkai_html(rc, _FT_INFO.get((int(jcd), int(rno))))
         except Exception as _e:
             tn = '<div class="tsub">展開を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
+        ai = ""
+        if _AI20_ON and not settled:   # v263: 独自予想 上位20点（終わったレースは画面を軽くするため出さない）
+            try:
+                ai = _ft_ai20_html(hd, jcd, rno, _FT_INFO.get((int(jcd), int(rno))), buys)
+            except Exception as _e:
+                ai = '<div class="tsub">独自予想を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
         bar = '<div class="ftabs">%s</div>' % "".join(
             '<a class="t-%s" onclick="ftab(\'%s\')">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
         return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + '</div>'
                 + '<div class="ft-sec ft-odds">' + od + '</div>'
                 + '<div class="ft-sec ft-ten">' + tn + '</div>'
-                + '<div class="ft-sec ft-kai">' + (kai.strip() or '<div class="tsub" style="margin-top:4px">このレースで買う案はありません。</div>') + '</div>'
+                + '<div class="ft-sec ft-kai">' + (kai.strip() or '<div class="tsub" style="margin-top:4px">このレースで買う案はありません。</div>') + ai + '</div>'
                 + '</div>')
     except Exception as _e:
         print("[v261 ft_wrap]", _e, flush=True)
