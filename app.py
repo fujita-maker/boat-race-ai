@@ -13881,6 +13881,9 @@ _PUSH_SERVER = (os.environ.get("NTFY_SERVER") or "https://ntfy.sh").rstrip("/")
 #   （RenderのIPは他の利用者と共有）。NTFY_TOKEN があればアカウント単位の枠で送る。NTFY_SERVER2 は予備。
 _PUSH_TOKEN = (os.environ.get("NTFY_TOKEN") or "").strip()
 _PUSH_SERVER2 = (os.environ.get("NTFY_SERVER2") or "").strip().rstrip("/")
+# v261(2026-12-09 藤田「福岡4R買いなのに通知が来ない」→ ntfy.sh は無料アカウントでも1日の枠がIP単位（Renderの共有IP）で
+#   枠切れ(429)が続くため、Discord の Webhook を第一の送り先にする。DISCORD_WEBHOOK_URL が空なら今までどおり ntfy だけ。
+_PUSH_DISCORD = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
 _PUSH_URL = ((os.environ.get("RENDER_EXTERNAL_URL") or "https://boat-race-ai-cxwk.onrender.com").rstrip("/") + "/final")
 _push_sent = set()          # (hd, jcd, rno, 種類) 二重送信よけ
 _push_log = []              # 直近の送信結果（/api/push/status で見る）
@@ -13900,6 +13903,8 @@ def _push_send(title, body, tags=None, priority=5, key=None):
                           ensure_ascii=False).encode("utf-8")
     # v220: 送り先の順＝①ntfy.sh＋トークン（アカウント単位の枠）②ntfy.sh（IP単位の枠）③予備サーバー
     _routes = []
+    if _PUSH_DISCORD:   # v261: ①Discord（枠切れなし）→ ダメなら ntfy
+        _routes.append(("discord", {}))
     if _PUSH_TOKEN:
         _routes.append((_PUSH_SERVER, {"Authorization": "Bearer " + _PUSH_TOKEN}))
     _routes.append((_PUSH_SERVER, {}))
@@ -13911,6 +13916,26 @@ def _push_send(title, body, tags=None, priority=5, key=None):
         _fatal = True
         for _srv, _h in _routes:
             try:
+                if _srv == "discord":   # v261
+                    _dc = ("**%s**\n%s\n%s" % (title, body, _PUSH_URL))[:1900]
+                    rq = requests.post(_PUSH_DISCORD, timeout=10,
+                                       json={"content": _dc, "username": "ボートレースAI",
+                                             "allowed_mentions": {"parse": []}})
+                    if rq.status_code == 429:   # Discord の短時間の制限は数秒待てば直る
+                        try:
+                            time.sleep(min(float(rq.json().get("retry_after", 2)), 10))
+                        except Exception:
+                            time.sleep(2)
+                        rq = requests.post(_PUSH_DISCORD, timeout=10,
+                                           json={"content": _dc, "username": "ボートレースAI",
+                                                 "allowed_mentions": {"parse": []}})
+                    ok = rq.status_code in (200, 204)
+                    err = "" if ok else "HTTP %s %s (discord)" % (rq.status_code, rq.text[:100])
+                    if not ok:
+                        _fatal = False
+                    if ok:
+                        break
+                    continue
                 rq = requests.post(_srv, timeout=10, data=_payload,
                                    headers=dict({"Content-Type": "application/json"}, **_h))
                 ok = (rq.status_code == 200)
@@ -14184,7 +14209,7 @@ def api_bi_test(jcd: int, rno: int, hd: str = ""):
 
 @app.get("/api/push/status")
 def api_push_status():
-    return JSONResponse({"topic_set": bool(_PUSH_TOPIC), "token_set": bool(_PUSH_TOKEN), "server2": bool(_PUSH_SERVER2), "server": _PUSH_SERVER, "click": _PUSH_URL,
+    return JSONResponse({"topic_set": bool(_PUSH_TOPIC), "token_set": bool(_PUSH_TOKEN), "discord_set": bool(_PUSH_DISCORD), "server2": bool(_PUSH_SERVER2), "server": _PUSH_SERVER, "click": _PUSH_URL,
                          "sent_today": len(_push_sent), "ok_today": len(_push_ok),
                          "failed": [list(k) + [v] for k, v in _push_fail.items()],   # v166
                          "log": _push_log[-30:]})
