@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v266(2026-12-12 藤田「今までの記録を見て良くする方法考えて」→「作成して」): P案3BOXが買いのレースで「6コースに入った艇を含む目を除いた版」を pplan.no6 に記録だけ取る（買い目・実弾合計・通知は変えない）。精算・カードの└行・④の表・通算に出す（_P_NO6_ON=False で v265 と同じ）。
 # v265(2026-12-10 藤田「毎回3連単BOX全部買うので」「オッズの低いのは買わないを辞める　買う時間がないから」→「直近３０日の成績を反映させて　BOX18点で良い」): P案3BOXは20倍未満・500倍以上の切りをやめ、判定時の3BOX18点を全部買う（1点1,000円＝1レース18,000円）。v264以前の記録も④・通算・成績は18点全部買った数字で数え直す（台帳は書き換えない・払戻は台帳の公式3連単払戻）。④のP案の行に直近30日を出す（_P_V265=False で v264 と同じ）。
 # v264(2026-12-08 藤田「買い目のタブに今まで出たのは今まで通り出走表に出して」): 今までの買い目の表・黄色い枠・結果は「出走表」のタブ（6艇の表の下）に戻し、「買い目」のタブは独自予想の上位20点だけにする（_FT_V264=False で v263 と同じ）。
 # v263(2026-12-08 藤田「タブになる買い目の中も独自の予想で２０個まで買い目と買い目のオッズを出して」): 買い目のタブの下に独自予想（実践データの着順確率）の3連単 上位20点を確率・オッズ・期待値つきで表示。表示だけ（_AI20_ON=False で消える）。
@@ -4067,6 +4068,15 @@ if _P_V238:
 if _P_V265:
     _P_RULE = _P_RULE.replace("・20倍未満は買わない", "の3連単18点を全部（オッズで切らない・v265〜）")
 _PN_COLOR = "#5b7fa8"   # v236: 2頭流しの記録の色
+# ============ v266(2026-12-12 藤田「今までの記録を見て良くする方法考えて」→「作成して」): P案3BOX 6コース艇抜き（記録のみ） ============
+#   P案3BOXが「買い」のレースで、同じ18点から展示進入で6コースに入った艇を含む目を除いた点（平均約12点）を pplan.no6 に記録だけ取る。
+#   根拠（oddsts 9/23〜12/11・締切約5分前の板・最終オッズで精算の近い値・展示1号艇条件はデータ不足で外して検証）:
+#     6コース進入艇は 3着内 市場29.0%→実際22.2%・1着 5.7%→1.3%（5艇以上崩れ153R）。枠なり9,884Rでも 3着内0.87倍・1着0.57倍＝全体に共通の買われすぎ。
+#     5艇以上崩れ: 現行18点 153R 的中43 回収106.5% 上位3除く72.2%（9・10月94/11月103/12月167）
+#                  6コース艇抜き 135R 的中35 回収158.8% 上位3除く100.1%（9・10月129/11月170/12月233）。3艇以上崩れでも 66.5%→77.0%。
+#   ⚠ 的中35本・後付けの検証。12/2〜は両方負け（17R 42%→43%）。前向きの記録 50R で比べて決める。お金には数えない・通知なし。
+_P_NO6_ON = True
+_P6_COLOR = "#2e7d6b"
 
 
 def _p_ex1_cls1(rc):
@@ -4245,6 +4255,14 @@ def _p_decide(pv, odds_now, now_s):
         pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes], skip_picks=cut,
                   reason="3着内順 %s → BOX %s の全部が%g倍未満%s" % ("-".join(order), bxs, _P_CUT, ("か%g倍以上" % _P_CUT_HI) if _P_V238 else ""))
         return pv
+    if _P_NO6_ON:   # v266: 6コース進入艇を含む目を除いた版（記録のみ）
+        try:
+            _ln = str(pv.get("lane") or "").split("-")
+            if len(_ln) == 6:
+                _b6 = _ln[5]
+                pv["no6"] = {"boat6": _b6, "picks": [dict(q) for q in picks if _b6 not in q["combo"].split("-")]}
+        except Exception as _e:
+            print("[P案 no6]", _e, flush=True)
     pv.update(status="買い", picks=picks, order=order, boxes=["".join(b) for b in boxes],
               reason="3着内順 %s → BOX %s（%d点%s）" % ("-".join(order), bxs, len(picks),
                                                     ("・%g倍未満%s%d点は買わない" % (_P_CUT, ("と%g倍以上" % _P_CUT_HI) if _P_V238 else "", len(cut))) if cut else ""))
@@ -4389,14 +4407,19 @@ def _p_sub_html(pv):
     if not _P_V236:
         return ""
     out = ""
-    for key, name, col in (("rec4", "展示1号艇4位以下の3BOX（記録のみ）", "#8a97a5"),
-                           ("nag", "2頭流し×1号艇B級（中穴狙い・記録のみ）", _PN_COLOR)):
+    for key, name, col in ((("rec4", "展示1号艇4位以下の3BOX（記録のみ）", "#8a97a5"),
+                            ("nag", "2頭流し×1号艇B級（中穴狙い・記録のみ）", _PN_COLOR))
+                           + ((("no6", "6コース艇抜き（記録のみ・v266〜）", _P6_COLOR),) if _P_NO6_ON else ())):
         sb = (pv or {}).get(key) or {}
         if not sb.get("picks"):
             continue
         rs = ""
         if str(sb.get("hit", "")) != "":
             rs = ("　的中 払戻%s円" % f"{int(_fnum(sb.get('ret'))):,}") if str(sb.get("hit")) == "1" else "　不的中"
+        if key == "no6":
+            what = "%s号艇（6コース）を含む目を除く" % sb.get("boat6", "?")
+            out += ('<br><span style="color:%s">　└ %s %s　%d点%s</span>' % (col, name, what, len(sb["picks"]), rs))
+            continue
         if key == "nag":
             what = "%s → %s → %s" % ("・".join(sb.get("heads") or []), "・".join(sb.get("top4") or []), "・".join(sb.get("top4") or []))
         else:
@@ -11439,6 +11462,11 @@ def _final_page_build():
         return _psub_pairs("nag")
 
     @_pm
+    def _pplan_no6_pairs_all():
+        """v266: P案3BOX 6コース艇抜き（記録のみ）。"""
+        return _psub_pairs("no6")
+
+    @_pm
     def _pplan3_pairs_all():
         """v219: P案3BOX版（記録のみ）の精算済み (投資, 払戻)。"""
         out = []
@@ -11767,6 +11795,7 @@ def _final_page_build():
                    else "&#129002; P案（検証中）5艇以上崩れ×{1・2・4番手}BOX・20倍未満切り（v218の決まりで数え直し・お金には数えない）"), _pplan_pairs_all),
                  *(((("&#129002; └ P案3BOX 展示1号艇4位以下（記録のみ・v236〜）", _pplan_rec4_pairs_all),
                      ("&#129002; └ P案 2頭流し×1号艇B級（中穴狙い・記録のみ・v236〜）", _pplan_nag_pairs_all)) if _P_V236 else ())),
+                 *((("&#129002; └ P案3BOX 6コース艇抜き（記録のみ・v266〜）", _pplan_no6_pairs_all),) if _P_NO6_ON else ()),
                  (("&#128311; I案2着広げ（実弾）頭固定×2・3着BOX 6点（v208〜・12/2のv251から実弾）" if _IW_LIVE else "&#128311; I案2着広げ（検証中）頭固定×2・3着BOX 6点（v208〜・お金には数えない）"), _iwplan_pairs_all),
                  ("&#128995; K案 混戦×見送りB×ポセイドン上位%d（実弾・v147〜）" % _K_N, _kplan_pairs_all),
                  ("&#128996; L案 C案の目×過小評価キー買い×混戦でない（実弾・v150〜）", _lplan_pairs_all),
@@ -12197,7 +12226,7 @@ def _final_page_build():
     def _dash_cum(plan):
         try:
             fn = {"A": lambda: _uv_pairs_all("dec_stable"), "B": lambda: _uv_pairs_all("dec40"),
-                  "J": _jplan_pairs_all, "S": _splan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
+                  "J": _jplan_pairs_all, "S": _splan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "P6": _pplan_no6_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
                   "E": (lambda: _form_pairs_all(True)),
                   "R10": (lambda: _rare_pairs_all("rare", True)), "R20": (lambda: _rare_pairs_all("rare20", True)),
                   "R10B": (lambda: _rbx_tier_pairs_all("R10B")), "R20B": (lambda: _rbx_tier_pairs_all("R20B"))}.get(plan)
@@ -12473,6 +12502,8 @@ def _final_page_build():
                                    else "P案（検証中）：5艇以上崩れ×{1・2・4番手}BOX・20倍未満切り（金額は数えない）"), "s": _pplan_stats(), "color": _P_COLOR, "plan": "P"})
             if _P_BOX3_ON:   # v219
                 trow.append({"label": "P案3BOX版（記録のみ）：{1・2・4}{1・4・6}{3・4・5番手}・20倍未満切り", "s": _pplan3_stats(), "color": _P_COLOR, "plan": "P3"})
+            if _P_NO6_ON:   # v266: 6コース艇抜き（記録のみ・お金には数えない）
+                trow.append({"label": "P案3BOX 6コース艇抜き（記録のみ）：同じ18点から6コース進入艇を含む目を除く（金額は数えない）", "s": _psub_stats("no6"), "color": _P6_COLOR, "plan": "P6"})
             if _P_V236 and not _V258_REC:   # v236: 記録だけの2本（v258: ④から外す）
                 trow.append({"label": "P案3BOX 展示1号艇4位以下（記録のみ）：同じ3BOX・20倍未満切り", "s": _psub_stats("rec4"), "color": "#8a97a5", "plan": "P4"})
                 trow.append({"label": "P案2頭流し×1号艇B級（記録のみ）：3着内順1・2番手→1〜4番手→1〜4番手・20倍未満切り", "s": _psub_stats("nag"), "color": _PN_COLOR, "plan": "PN"})
@@ -14531,7 +14562,7 @@ def _tri_settle_rows_core(rows, data, now, hd):
                 _h3 = [p for p in _b3["picks"] if p.get("combo") == win_combo]
                 _b3["hit"] = 1 if _h3 else 0
                 _b3["ret"] = int(sum((p.get("stake", 0) or 0) * (pay / 100.0) for p in _h3))
-            for _sk in ("rec4", "nag"):   # v236: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
+            for _sk in ("rec4", "nag", "no6"):   # v236（v266: no6 も）: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
                 _sb = (uv["pplan"] or {}).get(_sk)
                 if isinstance(_sb, dict) and _sb.get("picks"):
                     _hs = [p for p in _sb["picks"] if p.get("combo") == win_combo]
