@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v270(2026-12-13 藤田「荒れそうにないレースは見送りたい」→「変えて」): P案3BOXは、判定時（締切約10〜13分前）の3連単で一番人気の目が8倍未満のレースを見送る（同じ買い目は fav8 に記録だけ・通知しない）。過去9/23〜12/12 116R 101%→93R 118%、見送る23Rは33%（前半35%・後半30%）。見直し: v270から実弾30Rで回収が見送り側を下回る、または50Rで80%未満なら戻す。_P_FAVMIN=0 で v269 と同じ。
 # v269(2026-12-13 藤田「今の3点M案のところに新しい案内容と最大連敗数まで記載したい」): 本日のM案3点版の欄に、v267の買い方の説明と、v267以降の実績（R・的中・回収・今の連敗・最大連敗。3点全部だった場合も並べる）と過去データでの連敗の目安を表示（表示のみ）。
 # v267(2026-12-13 藤田「M案3点版の買い目を「補正した期待値1.0以上の点だけ」にして1点5000円で作成して」): M案3点版は上位3点のうち、補正した確率×判定時オッズ≥1.0の点だけ1点5,000円で買う。1点も無ければ見送り（t3["evskip"]）。3点全部は t3["picks_all"] に記録して比べる。過去データ9/23〜12/12 118R 回収128.2%・上位3本除く102.7%。見直し: 実弾50Rで上位3本除く90%未満なら3点全部に戻す。_M3_EVSEL=False で v265 と同じ。
 # v265(2026-12-10 藤田「毎回3連単BOX全部買うので」「オッズの低いのは買わないを辞める　買う時間がないから」→「直近３０日の成績を反映させて　BOX18点で良い」): P案3BOXは20倍未満・500倍以上の切りをやめ、判定時の3BOX18点を全部買う（1点1,000円＝1レース18,000円）。v264以前の記録も④・通算・成績は18点全部買った数字で数え直す（台帳は書き換えない・払戻は台帳の公式3連単払戻）。④のP案の行に直近30日を出す（_P_V265=False で v264 と同じ）。
@@ -3923,6 +3924,8 @@ def _push_p(hd, jcd, rno, closed_hm, pv, mins_left=None, final=False):
             return
         if _P_V236 and pv.get("ex1") is not None and int(pv.get("ex1")) > _P_EX1_MAX:
             return   # v236: 展示で1号艇4位以下は見送り見込み＝通知しない
+        if _P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN:
+            return   # v270: 一番人気8倍未満は見送り見込み＝通知しない
         k = (hd, str(jcd), str(rno), "P0"); bx = pv.get("boxes0"); head = "🟪 %s買い" % _P_FULL
         note = ("判定時のオッズで確定した買い目（締切前に変えない・20倍未満と500倍以上は締切約5分前に外す）" if _P_V259 else "判定時のオッズでの買い目（締切約5分前に変わったときだけもう一度通知）")
     if k in _push_sent:
@@ -4061,6 +4064,7 @@ _P_RULE = ("3着内順{1・2・4}{1・4・6}{3・4・5番手}の3BOX・20倍未�
 _P_V259 = True   # v259: 判定時の仮の買い目をそのまま決定にする
 _P_V236 = True
 _P_EX1_MAX = 3          # v236: 展示で1号艇がこの順位以内なら買い
+_P_FAVMIN = 8.0         # v270: 判定時に一番人気の3連単がこの倍率未満なら見送り（記録だけ）。0で無効
 if _P_V236:
     _P_FULL = "P案3BOX（大荒れ狙い）" if _P_LIVE else "P案3BOX（大荒れ狙い・検証中）"
     _P_RULE = "展示で1号艇1〜3位のときだけ・" + _P_RULE
@@ -4150,6 +4154,12 @@ def _p_start(lane, odds_map=None, rc=None):
             o0, b0 = _p_order(odds_map)
             if o0:
                 pv.update(order0=o0, boxes0=b0)
+        except Exception:
+            pass
+        try:   # v270: 判定時の一番人気の3連単の倍率
+            _fv = [float(v) for v in (odds_map or {}).values() if _fnum(v) > 0]
+            if len(_fv) >= 100:
+                pv["fav0"] = round(min(_fv), 1)
         except Exception:
             pass
         return pv
@@ -4243,6 +4253,12 @@ def _p_decide(pv, odds_now, now_s):
             pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes],
                       reason="展示で1号艇%d位（%d位以内のときだけ買い・4位以下は記録だけ）" % (int(rk), _P_EX1_MAX))
             return pv
+    if _P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN:   # v270: 荒れそうにない＝見送り（同じ買い目を記録だけ）
+        if picks:
+            pv["fav8"] = {"picks": picks, "boxes": ["".join(b) for b in boxes]}
+        pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes],
+                  reason="一番人気の3連単が%g倍（判定時）＝荒れそうにない（%g倍以上のときだけ買い・同じ買い目を記録だけ）" % (_fnum(pv.get("fav0")), _P_FAVMIN))
+        return pv
     if not picks:
         pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes], skip_picks=cut,
                   reason="3着内順 %s → BOX %s の全部が%g倍未満%s" % ("-".join(order), bxs, _P_CUT, ("か%g倍以上" % _P_CUT_HI) if _P_V238 else ""))
@@ -4357,6 +4373,9 @@ def _p_line(uv):
     if stt == "候補" and _P_V236 and pv.get("ex1") is not None and int(pv.get("ex1")) > _P_EX1_MAX:
         return ('%s%s <b style="color:#8a97a5">→ 見送り見込み</b><span style="color:#8a97a5">（大崩れ %s・%d艇が動いた／展示で1号艇%d位＝%d位以内のときだけ買い・同じ買い目を記録だけ取る）</span>%s</div>'
                 % (dv, lab, pv.get("lane", ""), int(pv.get("nmove") or 0), int(pv["ex1"]), _P_EX1_MAX, sub))
+    if stt == "候補" and _P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN:   # v270
+        return ('%s%s <b style="color:#8a97a5">→ 見送り見込み</b><span style="color:#8a97a5">（大崩れ %s／一番人気の3連単が%g倍＝荒れそうにない・%g倍以上のときだけ買い）</span>%s</div>'
+                % (dv, lab, pv.get("lane", ""), _fnum(pv.get("fav0")), _P_FAVMIN, sub))
     if stt == "候補":
         pre = ""
         if pv.get("boxes0"):
@@ -4392,6 +4411,7 @@ def _p_sub_html(pv):
         return ""
     out = ""
     for key, name, col in (("rec4", "展示1号艇4位以下の3BOX（記録のみ）", "#8a97a5"),
+                           ("fav8", "一番人気8倍未満で見送った3BOX（記録のみ）", "#8a97a5"),
                            ("nag", "2頭流し×1号艇B級（中穴狙い・記録のみ）", _PN_COLOR)):
         sb = (pv or {}).get(key) or {}
         if not sb.get("picks"):
@@ -12374,6 +12394,8 @@ def _final_page_build():
                                ("　" + " / ".join(p.get("combo") for p in (v.get("picks0") or []))) if v.get("pre") == "買い" else ""))
                     if key == "pplan" and v.get("boxes0"):
                         src = "見込み：<b>買い</b>　仮の買い目 %s%s" % (_p_bx(v.get("boxes0")), "" if _P_LIVE else "（検証中・金額に数えない）")
+                    if key == "pplan" and _P_FAVMIN and v.get("fav0") is not None and _fnum(v.get("fav0")) < _P_FAVMIN:   # v270
+                        src = "見込み：<b>見送り</b>（一番人気の3連単が%g倍＝荒れそうにない）" % _fnum(v.get("fav0"))
                     cands.append((str(r.get("closed_at") or ""), r, nm, col, src))
                 elif (ok and v.get("status") == "見送り" and _dash_mins(r.get("closed_at")) > 0
                       and (key != "kplan" or "混戦（平均" in str(v.get("reason", "")))):
@@ -14607,7 +14629,7 @@ def _tri_settle_rows_core(rows, data, now, hd):
                 _h3 = [p for p in _b3["picks"] if p.get("combo") == win_combo]
                 _b3["hit"] = 1 if _h3 else 0
                 _b3["ret"] = int(sum((p.get("stake", 0) or 0) * (pay / 100.0) for p in _h3))
-            for _sk in ("rec4", "nag"):   # v236: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
+            for _sk in ("rec4", "nag", "fav8"):   # v236 / v270: fav8＝一番人気8倍未満で見送った分（記録のみ）: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
                 _sb = (uv["pplan"] or {}).get(_sk)
                 if isinstance(_sb, dict) and _sb.get("picks"):
                     _hs = [p for p in _sb["picks"] if p.get("combo") == win_combo]
