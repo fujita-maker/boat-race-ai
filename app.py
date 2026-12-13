@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v269(2026-12-13 藤田「今の3点M案のところに新しい案内容と最大連敗数まで記載したい」): 本日のM案3点版の欄に、v267の買い方の説明と、v267以降の実績（R・的中・回収・今の連敗・最大連敗。3点全部だった場合も並べる）と過去データでの連敗の目安を表示（表示のみ）。
 # v267(2026-12-13 藤田「M案3点版の買い目を「補正した期待値1.0以上の点だけ」にして1点5000円で作成して」): M案3点版は上位3点のうち、補正した確率×判定時オッズ≥1.0の点だけ1点5,000円で買う。1点も無ければ見送り（t3["evskip"]）。3点全部は t3["picks_all"] に記録して比べる。過去データ9/23〜12/12 118R 回収128.2%・上位3本除く102.7%。見直し: 実弾50Rで上位3本除く90%未満なら3点全部に戻す。_M3_EVSEL=False で v265 と同じ。
 # v265(2026-12-10 藤田「毎回3連単BOX全部買うので」「オッズの低いのは買わないを辞める　買う時間がないから」→「直近３０日の成績を反映させて　BOX18点で良い」): P案3BOXは20倍未満・500倍以上の切りをやめ、判定時の3BOX18点を全部買う（1点1,000円＝1レース18,000円）。v264以前の記録も④・通算・成績は18点全部買った数字で数え直す（台帳は書き換えない・払戻は台帳の公式3連単払戻）。④のP案の行に直近30日を出す（_P_V265=False で v264 と同じ）。
 # v264(2026-12-08 藤田「買い目のタブに今まで出たのは今まで通り出走表に出して」): 今までの買い目の表・黄色い枠・結果は「出走表」のタブ（6艇の表の下）に戻し、「買い目」のタブは独自予想の上位20点だけにする（_FT_V264=False で v263 と同じ）。
@@ -11148,6 +11149,53 @@ def _final_page_build():
                    + ('<b>v260（12/8）から、展示タイムで1号艇が2位のときだけ見送ります</b>（1位・3位以下は買う・実際の台帳10/18〜12/8で 1位＋3位以下 79R 回収123.1%%／上位3本除く100.8%%、2位 24R 57.1%%・目安未達のため実弾50Rで見直し）。' if _M3_V260 else '<b>v245から、展示タイムで1号艇が3位以下のときだけ買います</b>（1〜2位は記録のみ・9/1〜11/29で3位以下48R 回収120.6%%／1〜2位145R 約82%%）。')
                    + ('<b>v267（12/13）から、上位3点のうち「補正した確率×判定時オッズ」が1.0以上の点だけ1点5,000円で買います</b>（1点も無ければ見送り・過去9/23〜12/12で118R 回収128%%／上位3本除く103%%・実弾50Rで見直し）。' if _M3_EVSEL else '')
                    + '判定は締切約12分前。</div>') % int(_M3_TARGET * 100))
+            if _M3_EVSEL:   # v269: v267の買い方と連敗の表示（表示のみ）
+                try:
+                    _ev_rows = []
+                    for _r in rows:
+                        if str(_r.get("date") or "") < "20261213" or _r.get("status") != "settled":
+                            continue
+                        try:
+                            _u = json.loads(_r.get("uv_json") or "{}")
+                        except Exception:
+                            continue
+                        _t = (_u.get("mplan") or {}).get("t3") or {}
+                        if not _t.get("evsel") or str(_t.get("hit", "")) == "" and str(_t.get("hit_all", "")) == "":
+                            continue
+                        _base_ok = bool(_t.get("ok") or _t.get("evskip"))
+                        if not _base_ok:
+                            continue
+                        _ev_rows.append((str(_r.get("date")), str(_r.get("closed_at") or ""), _t))
+
+                    def _streak(seq):
+                        cur = mx = 0
+                        for h in seq:
+                            cur = 0 if h else cur + 1
+                            mx = max(mx, cur)
+                        return cur, mx
+                    _ev_rows.sort(key=lambda t: (t[0], t[1]))
+                    _buy = [t for _, _, t in _ev_rows if t.get("ok") and t.get("picks")]
+                    _bh = [str(t.get("hit")) == "1" for t in _buy]
+                    _bi = sum(len(t.get("picks") or []) * (_M3_UNIT or 0) for t in _buy)
+                    _br = sum(fnum(t.get("ret")) for t in _buy)
+                    _bc, _bm = _streak(_bh)
+                    _all = [t for _, _, t in _ev_rows if t.get("picks_all") and str(t.get("hit_all", "")) != ""]
+                    _ah = [str(t.get("hit_all")) == "1" for t in _all]
+                    _ai = sum(len(t.get("picks_all") or []) * (_M3_UNIT or 0) for t in _all)
+                    _ar = sum(fnum(t.get("ret_all")) for t in _all)
+                    _ac, _am = _streak(_ah)
+                    _pc = lambda i, r: ("%.0f%%" % (r / i * 100)) if i else "—"
+                    m8 += ('<div class="tsub" style="margin-top:8px;font-size:13px;background:#fff;border:1px solid #e6dcef;border-radius:8px;padding:8px 10px;line-height:1.8">'
+                           '<b style="color:%s">今の買い方（12/13〜）</b><br>'
+                           '上位3点のうち、<b>期待値1.0以上の点だけ</b>1点%s円で買う（無ければ見送り）<br>'
+                           '実績：%dR 的中%d 回収%s　<b>今の連敗 %dR／最大連敗 %dR</b><br>'
+                           '<span style="color:#8a97a5">（3点全部なら：%dR 的中%d 回収%s　最大連敗 %dR）</span><br>'
+                           '連敗の目安：過去は最大9R。13Rくらいまではありえる</div>'
+                           % (_M_COLOR, f"{(_M3_UNIT or 0):,}",
+                              len(_buy), sum(_bh), _pc(_bi, _br), _bc, _bm,
+                              len(_all), sum(_ah), _pc(_ai, _ar), _am))
+                except Exception as _e269:
+                    print("[v269 M3 連敗]", _e269, flush=True)
             if _mb:
                 m8 += ('<table style="margin-top:8px"><tr><th></th><th>締切</th><th>場R</th><th>買い目（判定時オッズ・金額）</th>'
                        '<th>当たる確率</th><th>金額</th><th>結果</th></tr>')
