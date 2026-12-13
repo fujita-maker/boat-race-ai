@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v267(2026-12-13 藤田「M案3点版の買い目を「補正した期待値1.0以上の点だけ」にして1点5000円で作成して」): M案3点版は上位3点のうち、補正した確率×判定時オッズ≥1.0の点だけ1点5,000円で買う。1点も無ければ見送り（t3["evskip"]）。3点全部は t3["picks_all"] に記録して比べる。過去データ9/23〜12/12 118R 回収128.2%・上位3本除く102.7%。見直し: 実弾50Rで上位3本除く90%未満なら3点全部に戻す。_M3_EVSEL=False で v265 と同じ。
 # v265(2026-12-10 藤田「毎回3連単BOX全部買うので」「オッズの低いのは買わないを辞める　買う時間がないから」→「直近３０日の成績を反映させて　BOX18点で良い」): P案3BOXは20倍未満・500倍以上の切りをやめ、判定時の3BOX18点を全部買う（1点1,000円＝1レース18,000円）。v264以前の記録も④・通算・成績は18点全部買った数字で数え直す（台帳は書き換えない・払戻は台帳の公式3連単払戻）。④のP案の行に直近30日を出す（_P_V265=False で v264 と同じ）。
 # v264(2026-12-08 藤田「買い目のタブに今まで出たのは今まで通り出走表に出して」): 今までの買い目の表・黄色い枠・結果は「出走表」のタブ（6艇の表の下）に戻し、「買い目」のタブは独自予想の上位20点だけにする（_FT_V264=False で v263 と同じ）。
 # v263(2026-12-08 藤田「タブになる買い目の中も独自の予想で２０個まで買い目と買い目のオッズを出して」): 買い目のタブの下に独自予想（実践データの着順確率）の3連単 上位20点を確率・オッズ・期待値つきで表示。表示だけ（_AI20_ON=False で消える）。
@@ -4931,6 +4932,17 @@ _M3_EXRANK = 3
 #     1位＋3位以下 79R 的中56% 回収123.1%・上位3本除く100.8%（3期間 121/124/125%）。100R未満・台帳を見て切った条件＝目安未達。
 #   見直し: 実弾50Rまでに上位3本除く90%未満なら v245（3位以下だけ）に戻す。
 _M3_V260 = True
+# ============ v267(2026-12-13 藤田「M案3点版の買い目を「補正した期待値1.0以上の点だけ」にして1点5000円で作成して」) ============
+#   M案3点版（レースの選び方は今まで通り）の上位3点のうち「補正した確率 × 判定時オッズ ≥ 1.0」の点だけを1点5,000円で買う。
+#   1点も残らない（またはオッズが取れない）レースは見送り（t3["evskip"]=True・記録のみ）。3点全部は t3["picks_all"] に残して前向きで比べる。
+#   補正: モデルは上位の目を低く見ている。1/1〜9/22（オッズ期間の外）1,962R の「実際の的中÷モデル確率」= 1点目1.215／2点目1.237／3点目1.169。
+#   根拠（openapi で M3 を作り直し・oddsts 締切10分前の板・公式払戻・1点5,000円）9/23〜12/12:
+#     3点全部 130R 108.4%（上位3本除く94.6%）→ 補正EV1.0以上の点だけ 118R 的中30% 回収128.2%・上位3本除く102.7%
+#     （前半9/23〜11/10 117%・後半11/11〜12/12 150%・月別 114/114/118/232%）。⚠ M3が好調な期間だけの数字・前向きの記録なし。
+#   見直し: 実弾50Rまでに上位3本除く90%未満なら 3点全部（_M3_EVSEL=False）に戻す。
+_M3_EVSEL = True
+_M3_EVCAL = (1.215, 1.237, 1.169)
+_M3_EVMIN = 1.0
 
 
 def _m3_exok(ex1):
@@ -5109,12 +5121,23 @@ def _m_pick(rc, odds_map=None):
     _ex1 = _ex1_rank(rc)   # v239/v245
     _exok3 = _m3_exok(_ex1)   # v245/v260
     _base3 = (_ok3 and (_h1 or not _M3_HEAD1))
-    mv["t3"] = {"cum": round(c3, 4), "ok": (_base3 and _exok3),   # 展示がそろっているときだけ / v221: 3点とも1号艇頭 / v245: 展示1号艇3位以下
+    _pk3 = [{"combo": c, "p": round(p, 4), "odds": om.get(c),
+             "stake": (_M3_UNIT or max(100, int(round(_M_TOTAL * p / c3 / 100.0)) * 100))} for c, p in t3]   # v216
+    _evsel = {}
+    if _M3_EVSEL:   # v267: 補正した期待値1.0以上の点だけ買う
+        for _i, _q in enumerate(_pk3):
+            _o = _fnum(_q.get("odds"))
+            _q["ev"] = round(_q["p"] * _M3_EVCAL[_i] * _o, 3) if _o > 0 else None
+        _buy = [dict(_q) for _q in _pk3 if (_q.get("ev") or 0) >= _M3_EVMIN]
+        _evsel = {"evsel": True, "picks_all": [dict(_q) for _q in _pk3],
+                  "evskip": bool(_base3 and _exok3 and not _buy)}
+        _pk3 = _buy
+    mv["t3"] = {"cum": round(c3, 4), "ok": (_base3 and _exok3 and bool(_pk3)),   # 展示がそろっているときだけ / v221: 3点とも1号艇頭 / v245: 展示1号艇3位以下
                 "head1": _h1, "h1skip": bool(_ok3 and _M3_HEAD1 and not _h1),   # v221: 1号艇頭でないため見送った（記録のみ）
                 "exskip": bool(_base3 and not _exok3),   # v245: 展示で1号艇が1〜2位のため見送った（v260〜 2位のため）（記録のみ）
                 "ex1": _ex1,   # v239: 展示での1号艇の順位
-                "picks": [{"combo": c, "p": round(p, 4), "odds": om.get(c),
-                           "stake": (_M3_UNIT or max(100, int(round(_M_TOTAL * p / c3 / 100.0)) * 100))} for c, p in t3]}   # v216
+                "picks": _pk3}   # v216 / v267: 期待値で残した点だけ
+    mv["t3"].update(_evsel)   # v267
     if cum < _M_TARGET:
         mv.update(status="見送り", reason="%d点で%.0f%%までしか届かない（当てにくい）" % (len(sel), cum * 100),
                   skip_picks=picks)
@@ -5212,6 +5235,8 @@ def _push_m3(hd, jcd, rno, closed_hm, mv, mins_left=None):
     pk = t3.get("picks") or []
     place = "%s%sR" % (_VEN.get(int(jcd), str(jcd)), rno)
     lines = ["当たる確率%.0f%%（上位3点）" % (_fnum(t3.get("cum")) * 100)]
+    if t3.get("evsel"):   # v267
+        lines.append("期待値1.0以上の%d点だけ買う（上位3点のうち）" % len(t3.get("picks") or []))
     lines += ["3連単 %s（%s倍）%s円" % (p.get("combo"), ("%g" % _fnum(p.get("odds"))) if p.get("odds") else "—",
                                      f"{int(p.get('stake') or 0):,}") for p in pk]
     lines.append("合計 %s円　締切 %s%s" % (f"{int(sum(_fnum(p.get('stake')) for p in pk)):,}", closed_hm,
@@ -9563,7 +9588,7 @@ def _final_page_build():
                   if _M_EVAL else "")
                # v185c: M案3点版＝実弾
                + (_uv_row("&#128156; M案3点版：自モデルの確率の高い上位3点で<b>当たる確率%d%%以上</b>のレースだけ（展示がそろったとき・%s・1日約2〜3R・v185c〜／v221〜 3点とも1号艇が頭のときだけ／過去の分も1点%s円で計算し直して表示）"
-                          % (int(_M3_TARGET * 100), ("1点%s円×3点＝%s円（v216）" % (f"{_M3_UNIT:,}", f"{_M3_UNIT * 3:,}")) if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}"), f"{(_M3_UNIT or 0):,}"), _mplan_stats("p3"), live=_M3_LIVE, color=_M_COLOR, plan="M3") if _M_EVAL else "")
+                          % (int(_M3_TARGET * 100), (("1点%s円×期待値1.0以上の点（上位3点のうち・v267〜）" % f"{_M3_UNIT:,}") if _M3_EVSEL else ("1点%s円×3点＝%s円（v216）" % (f"{_M3_UNIT:,}", f"{_M3_UNIT * 3:,}"))) if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}"), f"{(_M3_UNIT or 0):,}"), _mplan_stats("p3"), live=_M3_LIVE, color=_M_COLOR, plan="M3") if _M_EVAL else "")
                # v239: 新M案＝3点版のうち展示で1号艇3位以下のレースだけ（3点版とは別に買う）
                + (_uv_row("&#127800; 新M案：M案3点版の買いのうち<b>展示タイムで1号艇が%d位以下</b>のレースだけ、同じ上位3点を<b>1点%s円</b>（1レース%s円・v239〜／M案3点版とは別に買う・"
                           "1/1〜11/29の作り直しで154R 的中51.3%%・回収100.5%%、直近3か月48R 的中60.4%%・回収120.6%%）"
@@ -11117,10 +11142,11 @@ def _final_page_build():
                   '&#128156; 本日の M案3点版（上位3点で当たる確率%d%%以上・%s）　'
                   '<span style="background:#1c7a38;color:#fff;border-radius:6px;padding:1px 8px">&#128994; 買い %d件（%s円）</span>'
                   '　的中 %d件・払戻 %s円</div>'
-                  % (_M_COLOR, _M_COLOR, int(_M3_TARGET * 100), (("1点%s円×3点" % f"{_M3_UNIT:,}") if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}")), len(_mb), f"{int(_amt):,}", _hit, f"{int(_ret):,}"))
+                  % (_M_COLOR, _M_COLOR, int(_M3_TARGET * 100), (("1点%s円×%s" % (f"{_M3_UNIT:,}", "期待値1.0以上の点" if _M3_EVSEL else "3点")) if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}")), len(_mb), f"{int(_amt):,}", _hit, f"{int(_ret):,}"))
             m8 += (('<div class="tsub" style="margin-top:6px;font-size:12px">'
                    '自モデル（枠・全国勝率・展示タイム・級・ST など）で3連単120通りの確率を出し、上位3点の合計が%d%%以上で展示がそろったレースだけ買います。'
                    + ('<b>v260（12/8）から、展示タイムで1号艇が2位のときだけ見送ります</b>（1位・3位以下は買う・実際の台帳10/18〜12/8で 1位＋3位以下 79R 回収123.1%%／上位3本除く100.8%%、2位 24R 57.1%%・目安未達のため実弾50Rで見直し）。' if _M3_V260 else '<b>v245から、展示タイムで1号艇が3位以下のときだけ買います</b>（1〜2位は記録のみ・9/1〜11/29で3位以下48R 回収120.6%%／1〜2位145R 約82%%）。')
+                   + ('<b>v267（12/13）から、上位3点のうち「補正した確率×判定時オッズ」が1.0以上の点だけ1点5,000円で買います</b>（1点も無ければ見送り・過去9/23〜12/12で118R 回収128%%／上位3本除く103%%・実弾50Rで見直し）。' if _M3_EVSEL else '')
                    + '判定は締切約12分前。</div>') % int(_M3_TARGET * 100))
             if _mb:
                 m8 += ('<table style="margin-top:8px"><tr><th></th><th>締切</th><th>場R</th><th>買い目（判定時オッズ・金額）</th>'
@@ -11167,6 +11193,8 @@ def _final_page_build():
                         _st = '<b style="color:#1c7a38">&#128994; 買い確定</b>' + (('　<b style="color:%s">&#127800; 新M案も買い</b>' % _MX_COLOR)
                                                                                   if (_MX_LIVE and _mx_norm(_t3).get("ok")) else "")   # v239
                         _live.append(c)
+                    elif _t3.get("evskip"):   # v267
+                        _st = '<span class="tsub">見送り（期待値1.0以上の点なし・判定で%.0f%%）</span>' % (_cum * 100)
                     elif _t3.get("exskip"):   # v245
                         _st = '<span class="tsub">見送り（展示で1号艇%s位＝%s・判定で%.0f%%）</span>' % (_t3.get("ex1") or "?", ("2位のときは買わない" if _M3_V260 else "3位以下のときだけ買う"), _cum * 100)
                     else:
@@ -14559,6 +14587,10 @@ def _tri_settle_rows_core(rows, data, now, hd):
             if _t3.get("picks"):   # v185c: 3点版の精算
                 _t3["hit"] = 1 if any(p.get("combo") == win_combo for p in _t3["picks"]) else 0
                 _t3["ret"] = int(sum((p.get("stake", 0) or 0) * (pay / 100.0) for p in _t3["picks"] if p.get("combo") == win_combo))
+                uv["mplan"]["t3"] = _t3
+            if _t3.get("picks_all"):   # v267: 3点全部（比較用・記録のみ）
+                _t3["hit_all"] = 1 if any(p.get("combo") == win_combo for p in _t3["picks_all"]) else 0
+                _t3["ret_all"] = int(sum((p.get("stake", 0) or 0) * (pay / 100.0) for p in _t3["picks_all"] if p.get("combo") == win_combo))
                 uv["mplan"]["t3"] = _t3
         # v100: F案(改良モデル×市場の合成EV)の精算
         fv = uv.get("fplan") or {}
