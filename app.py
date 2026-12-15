@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v274(2026-12-15 藤田「これの買い目から選ぶの？」→「進めて」): カードの「買い目」タブを「参考」に改名し、一番上に「実際に買う目」（出走表タブと同じ表）を出す。独自予想20点は参考と明記。表示だけ。
 # v273(2026-12-15 藤田「T案を実際に買いにして」): T案を実弾に（1点1,000円・最大6点）。今日の実弾合計・①②・このレースで買う合計・④成績表・通知に入る。目安未達のまま実弾（上位3本除く86.2%）。見直し: 実弾50Rで回収80%未満なら記録のみに戻す／100Rで上位3本除く90%未満なら記録のみに戻す。表示名は「T案（検証中）」（藤田指示・表記だけ。金額には数える）。_T_LIVE=False で記録のみ。
 # v272(2026-12-15 藤田「比較的当てやすいのにオッズがつくレースを今後選んで予測して3連単で当てたい　新しい案を作成して」): T案（当てやすい×オッズがつく）を記録のみで追加。実弾の合計・①②・通知には入れない。_T_EVAL=False で v271 と同じ。
 # v271(2026-12-13 藤田「4BOX 24点全部に切り替えて」): P案3BOXに{2・3・5番手}のBOXを足し、4BOX 24点を全部買う（一番人気8倍未満の見送り・展示1号艇1〜3位などの条件はそのまま）。検証9/23〜12/12・P案の条件96R（締切10分前の並びで作り直し・公式払戻）: 3BOX18点 的中28%・回収114%・上位3本除く59%・収支+24.3万・最大連敗13 → 4BOX24点 的中37%・回収124%・上位3本除く83%・収支+56.0万・最大連敗7（前半108%／後半159%）。見直し: v271から実弾30Rで回収80%未満なら3BOXに戻す。_P_V271=False で v270 と同じ。v270より前の記録は18点のまま数える。
@@ -8020,8 +8021,9 @@ _KM_K = 10.0   # 決まり手の割合を全体の平均に寄せる強さ（1�
 _TRI_LAST = {}   # v261: (hd, jcd, rno) -> {"tri": {組: 倍}, "mins": 締切何分前, "ts": 時刻}
 _TRI_LAST_LOADED = set()
 _FT_INFO = {}   # v261: (jcd, rno) -> _boat_info の結果（その回の画面作りで出走表のタブが計算したもの）
-_FT_TABS = (("hyo", "&#128203; 出走表"), ("odds", "&#165; オッズ"), ("ten", "&#128202; 展開"), ("kai", "&#127919; 買い目"))
-_FT_CSS = (".ftabs{display:flex;gap:4px;margin:8px 0 4px;background:#eef1f5;border-radius:10px;padding:3px}"
+_FT_TABS = (("hyo", "&#128203; 出走表"), ("odds", "&#165; オッズ"), ("ten", "&#128202; 展開"), ("kai", "&#127919; 参考"))
+_FT_CSS = (".ft-real{width:100%;font-size:13px}.ft-real th,.ft-real td{padding:6px 4px!important;white-space:normal}.ft-real tr>:nth-child(5){display:none}"
+           ".ftabs{display:flex;gap:4px;margin:8px 0 4px;background:#eef1f5;border-radius:10px;padding:3px}"
            ".ftabs a{flex:1;text-align:center;padding:6px 0;border-radius:8px;font-size:13px;color:#5c6b7a;cursor:pointer;"
            "text-decoration:none;white-space:nowrap;user-select:none}"
            "html:not([data-ft]) .ftabs a.t-hyo,html[data-ft=hyo] .ftabs a.t-hyo,html[data-ft=odds] .ftabs a.t-odds,"
@@ -8346,7 +8348,7 @@ def _ft_ai20_html(hd, jcd, rno, info, buys):
     """v263: 独自予想の3連単 上位20点（確率・オッズ・期待値）。"""
     P = ((info or {}).get(1) or {}).get("_jbP") if info else None
     if not P:
-        return ('<div class="ftai"><div class="ftai-h">独自予想 <span class="tsub">上位%d点</span></div>'
+        return ('<div class="ftai"><div class="ftai-h">独自予想（参考） <span class="tsub">上位%d点</span></div>'
                 '<div class="tsub">展示前のため、まだ予想が出せません（展示がそろうと出ます）。</div></div>' % _AI20_N)
     t = _tri_last_get(hd, jcd, rno) or {}
     tri = t.get("tri") or {}
@@ -8364,7 +8366,7 @@ def _ft_ai20_html(hd, jcd, rno, info, buys):
                     % (' class="ftai-buy"' if cb in buys else "", i, cs, ('<span class="ftai-tag">買い</span>' if cb in buys else ""),
                        pr * 100, (("%.1f倍" % o) if o else "—"), evs, cum * 100))
     od = (("締切%.0f分前（%s）のオッズ" % (t.get("mins") or 0, t.get("ts") or "")) if tri else "オッズはまだ記録されていません")
-    return ('<div class="ftai"><div class="ftai-h">独自予想 <span class="tsub">確率の高い3連単 上位%d点・%s</span></div>'
+    return ('<div class="ftai"><div class="ftai-h">独自予想（参考） <span class="tsub">確率の高い3連単 上位%d点・%s</span></div>'
             '<div style="overflow-x:auto"><table class="ftai-t"><tr><th>順</th><th style="text-align:left">買い目</th><th>確率</th><th>オッズ</th><th>期待値</th><th>累計</th></tr>%s</table></div>'
             '<div class="tsub" style="font-size:11px;margin-top:4px">※確率は実践データの着順確率（枠込み・展示を反映）。期待値＝確率×オッズ（1.00以上が緑）。累計＝上から足した当たる確率。'
             '期待値は目安で、過去の検証（12/6）では期待値で選ぶ買い方は長期で回収100%%を超えていません。表示だけで、実際に買う案（上の表）とは別です。「買い」の印は今のカードで実際に買う目。</div></div>'
@@ -8387,7 +8389,7 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
             buys = set(_FT_BUY_RE.findall(kai[i0:(i1 if i1 > 0 else len(kai))]))
         try:   # 終わったレースは画面を軽くするためオッズを出さない
             od = (_ft_odds_html(hd, jcd, rno, buys) if not settled else
-                  '<div class="tsub" style="margin-top:4px">終わったレースです。最終オッズは「買い目」の結果の行にあります。</div>')
+                  '<div class="tsub" style="margin-top:4px">終わったレースです。最終オッズは「出走表」の結果の行にあります。</div>')
         except Exception as _e:
             od = '<div class="tsub">オッズを出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
         try:
@@ -8402,12 +8404,22 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
                 ai = '<div class="tsub">独自予想を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
         bar = '<div class="ftabs">%s</div>' % "".join(
             '<a class="t-%s" onclick="ftab(\'%s\')">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
+        real = ""   # v274: 実際に買う目を参考予想のタブの一番上にも出す（出走表タブの表の写し）
+        if i0 >= 0 and i1 > 0:
+            real = kai[i0:i1 + len("</table>")].replace("<table>", '<table class="ft-real">', 1)
+            real = re.sub(r'<span class="tsub">（(?:確率|AI)[^<]*</span>', "", real)
+            _m = re.match(r'<div class="tsub"[^>]*>このレースで買う合計.*?</div>', kai[i1 + len("</table>"):], re.S)
+            real = ('<div style="border:2px solid #1c7a38;border-radius:12px;padding:8px 10px;margin:8px 0;overflow-x:auto">'
+                    '<div style="font-weight:800;color:#1c7a38">&#128994; 実際に買う目</div>%s%s</div>' % (real, _m.group(0) if _m else ""))
+        else:
+            real = ('<div style="background:#f3f1ea;border-radius:12px;padding:8px 10px;margin:8px 0;font-weight:700;color:#6b6455">'
+                    '%s</div>' % ("このレースは買っていません（見送り）" if settled else "&#128308; 今は買う目がありません（下の表からは買わない）"))
         if _FT_V264:   # v264: 今までの買い目・黄色い枠・結果は「出走表」のタブに戻す。「買い目」のタブは独自予想だけ
             return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + kai + '</div>'
                     + '<div class="ft-sec ft-odds">' + od + '</div>'
                     + '<div class="ft-sec ft-ten">' + tn + '</div>'
-                    + '<div class="ft-sec ft-kai">' + (ai or '<div class="tsub" style="margin-top:4px">終わったレースは独自予想を出していません。</div>')
-                    + '<div class="tsub" style="margin-top:6px;font-size:11px">※実際に買う案の買い目は「出走表」のタブ（6艇の表の下）にあります。</div></div>'
+                    + '<div class="ft-sec ft-kai">' + real + (ai or '<div class="tsub" style="margin-top:4px">終わったレースは独自予想を出していません。</div>')
+                    + '<div class="tsub" style="margin-top:6px;font-size:11px">※独自予想の20点は参考です。買うのは上の「実際に買う目」だけ（「出走表」のタブにも同じ表があります）。</div></div>'
                     + '</div>')
         return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + '</div>'
                 + '<div class="ft-sec ft-odds">' + od + '</div>'
