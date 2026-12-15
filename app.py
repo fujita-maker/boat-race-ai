@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v275(2026-12-15 藤田「この文字はいらない　参考にするめだから」): 参考タブの「今は買う目がありません」「このレースは買っていません」の枠を消す。買いのレースの「実際に買う目」は残す。表示だけ。
 # v274(2026-12-15 藤田「これの買い目から選ぶの？」→「進めて」): カードの「買い目」タブを「参考」に改名し、一番上に「実際に買う目」（出走表タブと同じ表）を出す。独自予想20点は参考と明記。表示だけ。
 # v273(2026-12-15 藤田「T案を実際に買いにして」): T案を実弾に（1点1,000円・最大6点）。今日の実弾合計・①②・このレースで買う合計・④成績表・通知に入る。目安未達のまま実弾（上位3本除く86.2%）。見直し: 実弾50Rで回収80%未満なら記録のみに戻す／100Rで上位3本除く90%未満なら記録のみに戻す。表示名は「T案（検証中）」（藤田指示・表記だけ。金額には数える）。_T_LIVE=False で記録のみ。
 # v272(2026-12-15 藤田「比較的当てやすいのにオッズがつくレースを今後選んで予測して3連単で当てたい　新しい案を作成して」): T案（当てやすい×オッズがつく）を記録のみで追加。実弾の合計・①②・通知には入れない。_T_EVAL=False で v271 と同じ。
@@ -8411,15 +8412,12 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
             _m = re.match(r'<div class="tsub"[^>]*>このレースで買う合計.*?</div>', kai[i1 + len("</table>"):], re.S)
             real = ('<div style="border:2px solid #1c7a38;border-radius:12px;padding:8px 10px;margin:8px 0;overflow-x:auto">'
                     '<div style="font-weight:800;color:#1c7a38">&#128994; 実際に買う目</div>%s%s</div>' % (real, _m.group(0) if _m else ""))
-        else:
-            real = ('<div style="background:#f3f1ea;border-radius:12px;padding:8px 10px;margin:8px 0;font-weight:700;color:#6b6455">'
-                    '%s</div>' % ("このレースは買っていません（見送り）" if settled else "&#128308; 今は買う目がありません（下の表からは買わない）"))
         if _FT_V264:   # v264: 今までの買い目・黄色い枠・結果は「出走表」のタブに戻す。「買い目」のタブは独自予想だけ
             return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + kai + '</div>'
                     + '<div class="ft-sec ft-odds">' + od + '</div>'
                     + '<div class="ft-sec ft-ten">' + tn + '</div>'
                     + '<div class="ft-sec ft-kai">' + real + (ai or '<div class="tsub" style="margin-top:4px">終わったレースは独自予想を出していません。</div>')
-                    + '<div class="tsub" style="margin-top:6px;font-size:11px">※独自予想の20点は参考です。買うのは上の「実際に買う目」だけ（「出走表」のタブにも同じ表があります）。</div></div>'
+                    + '<div class="tsub" style="margin-top:6px;font-size:11px">※独自予想は参考です。</div></div>'
                     + '</div>')
         return (head + bar + '<div class="ft-sec ft-hyo">' + (hyo or '<div class="tsub">出走表が取れていません</div>') + '</div>'
                 + '<div class="ft-sec ft-odds">' + od + '</div>'
