@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v273(2026-12-15 藤田「T案を実際に買いにして」): T案を実弾に（1点1,000円・最大6点）。今日の実弾合計・①②・このレースで買う合計・④成績表・通知に入る。目安未達のまま実弾（上位3本除く86.2%）。見直し: 実弾50Rで回収80%未満なら記録のみに戻す／100Rで上位3本除く90%未満なら記録のみに戻す。表示名は「T案（検証中）」（藤田指示・表記だけ。金額には数える）。_T_LIVE=False で記録のみ。
 # v272(2026-12-15 藤田「比較的当てやすいのにオッズがつくレースを今後選んで予測して3連単で当てたい　新しい案を作成して」): T案（当てやすい×オッズがつく）を記録のみで追加。実弾の合計・①②・通知には入れない。_T_EVAL=False で v271 と同じ。
 # v271(2026-12-13 藤田「4BOX 24点全部に切り替えて」): P案3BOXに{2・3・5番手}のBOXを足し、4BOX 24点を全部買う（一番人気8倍未満の見送り・展示1号艇1〜3位などの条件はそのまま）。検証9/23〜12/12・P案の条件96R（締切10分前の並びで作り直し・公式払戻）: 3BOX18点 的中28%・回収114%・上位3本除く59%・収支+24.3万・最大連敗13 → 4BOX24点 的中37%・回収124%・上位3本除く83%・収支+56.0万・最大連敗7（前半108%／後半159%）。見直し: v271から実弾30Rで回収80%未満なら3BOXに戻す。_P_V271=False で v270 と同じ。v270より前の記録は18点のまま数える。
 # v270(2026-12-13 藤田「荒れそうにないレースは見送りたい」→「変えて」): P案3BOXは、判定時（締切約10〜13分前）の3連単で一番人気の目が8倍未満のレースを見送る（同じ買い目は fav8 に記録だけ・通知しない）。過去9/23〜12/12 116R 101%→93R 118%、見送る23Rは33%（前半35%・後半30%）。見直し: v270から実弾30Rで回収が見送り側を下回る、または50Rで80%未満なら戻す。_P_FAVMIN=0 で v269 と同じ。
@@ -5186,19 +5187,21 @@ def _m_pick(rc, odds_map=None):
     return mv
 
 
-# ============ v272(2026-12-15) T案（当てやすい×オッズがつく）記録のみ ============
+# ============ v272/v273(2026-12-15) T案（当てやすい×オッズがつく）v273から実弾 ============
 #   M案モデルの3連単確率で「8〜50倍・期待値(確率×判定時オッズ)1.3以上」の目を確率の高い順に最大6点。
 #   合計確率25%以上、かつ全部1号艇が頭のレースだけ。1点1,000円。
 #   検証（oddsts 締切10分前の板・公式払戻）9/23〜12/14: 226R 的中50本22.1% 回収101.5% 上位3本除く86.2%（直近30日76R 114.9%・95%幅 74〜132%）。
-#   条件選びに使っていない 8/20〜9/22（最終オッズ）: 47R 回収77.4%。＝実弾の目安（上位3本除く90%超）に未達のため記録のみ。
-#   見直し: 前向き100Rで 上位3本除く90%超 なら実弾を検討、回収80%未満なら終了。条件は途中で変えない。
+#   条件選びに使っていない 8/20〜9/22（最終オッズ）: 47R 回収77.4%。＝実弾の目安（上位3本除く90%超）に未達。v273で藤田の指示により実弾。
+#   見直し: 実弾50Rで回収80%未満なら記録のみに戻す。100Rで上位3本除く90%未満でも記録のみに戻す。条件は途中で変えない。
 _T_EVAL = True
+_T_LIVE = True      # v273: 実弾（False で記録のみ・通知なし）
 _T_OLO, _T_OHI = 8.0, 50.0
 _T_EVMIN = 1.3
 _T_KMAX = 6
 _T_PMIN = 0.25
 _T_UNIT = 1000
-_T_COLOR = "#00695c"
+_T_COLOR = "#ad5a00"
+_T_BG = "#fff1e0"
 
 
 def _t_pick(rc, odds_map=None):
@@ -5235,15 +5238,32 @@ def _t_line(uv):
     v = (uv or {}).get("tplan") or {}
     if not v.get("status"):
         return ""
-    lab = '<b style="color:%s">T案（当てやすい×オッズ）</b> <span style="color:#8a97a5">記録のみ</span>' % _T_COLOR
+    lab = '<b style="color:%s">T案（検証中）</b> %s' % (_T_COLOR, "" if _T_LIVE else '<span style="color:#8a97a5">記録のみ</span>')
     if v.get("status") != "買い":
         return '<div class="tsub" style="margin-top:2px">%s 見送り<span style="color:#8a97a5">（%s）</span></div>' % (lab, _html_mod.escape(str(v.get("reason", ""))))
     tail = ""
     if str(v.get("hit", "")) != "":
         tail = ('　<span class="res-hit">的中（払戻%s円）</span>' % f"{int(_fnum(v.get('ret'))):,}"
                 if str(v.get("hit")) == "1" else '　<span class="res-miss">不的中</span>')
-    return ('<div class="tsub" style="margin-top:2px">%s 該当　%s　%d点×%s円%s<br><span style="font-size:11px">%s</span></div>'
+    return ('<div class="tsub" style="margin-top:2px">%s <b>買い</b>　%s　%d点×%s円%s<br><span style="font-size:11px">%s</span></div>'
             % (lab, _j_fmt(v.get("picks")), len(v.get("picks") or []), f"{_T_UNIT:,}", tail, v.get("reason", "")))
+
+
+def _push_t(hd, jcd, rno, closed_hm, sv, mins_left=None):
+    """v273: T案の買いが決まった瞬間に1回だけ通知。"""
+    if not _PUSH_TOPIC or not _T_LIVE or (sv or {}).get("status") != "買い":
+        return
+    k = (hd, str(jcd), str(rno), "T")
+    if k in _push_sent:
+        return
+    _push_sent.add(k)
+    pk = sv.get("picks") or []
+    place = "%s%sR" % (_VEN.get(int(jcd), str(jcd)), rno)
+    lines = [sv.get("reason", "")]
+    lines += ["3連単 %s（%s倍）%s円" % (p.get("combo"), ("%g" % _fnum(p.get("odds"))) if p.get("odds") else "—", f"{int(p.get('stake') or 0):,}") for p in pk]
+    lines.append("合計 %s円　締切 %s%s" % (f"{int(sum(_fnum(p.get('stake')) for p in pk)):,}", closed_hm,
+                                          ("（あと約%d分）" % max(1, int(mins_left))) if mins_left is not None else ""))
+    _push_async("🟠 T案（検証中）買い　%s（締切%s）" % (place, closed_hm), "\n".join(lines), ["orange_circle"], key=k)
 
 
 # ==== v205(2026-11-03 藤田「M案3点版をA案のように候補は出せる？」) ====
@@ -9175,7 +9195,7 @@ def _final_page_build():
         if plan == "MX":   # v239
             return _l(_mx_norm((u.get("mplan") or {}).get("t3") or {}).get("picks"))
         key = {"E": "form", "D": "droi", "F": "fplan", "G": "gplan", "IB": "ibplan",
-               "L": "lplan", "K": "kplan", "J": "jplan", "S": "splan", "O": "oplan", "P": "pplan", "IW": "ibwide"}.get(plan)
+               "L": "lplan", "K": "kplan", "J": "jplan", "S": "splan", "T": "tplan", "O": "oplan", "P": "pplan", "IW": "ibwide"}.get(plan)
         return _l((u.get(key) or {}).get("picks")) if key else []
 
     def _live_pending(plan, recent=None):
@@ -9252,6 +9272,10 @@ def _final_page_build():
                         items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
                 elif plan == "S":   # v256
                     v = u.get("splan") or {}
+                    if v.get("status") == "買い":
+                        items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
+                elif plan == "T":   # v273
+                    v = u.get("tplan") or {}
                     if v.get("status") == "買い":
                         items = [(p.get("combo"), p.get("odds"), fnum(p.get("stake"))) for p in (v.get("picks") or [])]
                 elif plan == "J":   # v146
@@ -9703,8 +9727,8 @@ def _final_page_build():
                             _mplan_stats("t2"), live=False, color=_M_COLOR, tag="内訳")
                   if _M_EVAL else "")
                # v272: T案＝当てやすい×オッズがつく（記録のみ）
-               + (_uv_row("T案（当てやすい×オッズがつく）：M案モデルで<b>8〜50倍かつ期待値1.3以上の目を最大6点・合計確率25%以上・全部1号艇が頭</b>のレースだけ（1点1,000円・v272〜・記録のみ）／9/23〜12/14の検証 226R 的中22.1%・回収101.5%・上位3本除く86.2%",
-                          _tplan_stats(), live=False, color=_T_COLOR) if _T_EVAL else "")
+               + (_uv_row("T案（検証中）：M案モデルで<b>8〜50倍かつ期待値1.3以上の目を最大6点・合計確率25%以上・全部1号艇が頭</b>のレースだけ（1点1,000円・v273〜実弾）／9/23〜12/14の検証 226R 的中22.1%・回収101.5%・上位3本除く86.2%",
+                          _tplan_stats(), live=_T_LIVE, color=_T_COLOR, plan="T") if _T_EVAL else "")
                # v185c: M案3点版＝実弾
                + (_uv_row("&#128156; M案3点版：自モデルの確率の高い上位3点で<b>当たる確率%d%%以上</b>のレースだけ（展示がそろったとき・%s・1日約2〜3R・v185c〜／v221〜 3点とも1号艇が頭のときだけ／過去の分も1点%s円で計算し直して表示）"
                           % (int(_M3_TARGET * 100), (("1点%s円×期待値1.0以上の点（上位3点のうち・v267〜）" % f"{_M3_UNIT:,}") if _M3_EVSEL else ("1点%s円×3点＝%s円（v216）" % (f"{_M3_UNIT:,}", f"{_M3_UNIT * 3:,}"))) if _M3_UNIT else ("金額は確率に比例・合計%s円" % f"{_M_TOTAL:,}"), f"{(_M3_UNIT or 0):,}"), _mplan_stats("p3"), live=_M3_LIVE, color=_M_COLOR, plan="M3") if _M_EVAL else "")
@@ -10011,6 +10035,8 @@ def _final_page_build():
         _jpk = (_jv_c.get("picks") or []) if (_J_LIVE and _jv_c.get("status") == "買い") else []   # v146: J案
         _sv_c = (uv.get("splan") or {}) if uv else {}
         _spk = (_sv_c.get("picks") or []) if (_S_LIVE and _sv_c.get("status") == "買い") else []   # v256: S案
+        _tv_c = (uv.get("tplan") or {}) if uv else {}
+        _tpk = (_tv_c.get("picks") or []) if (_T_LIVE and _tv_c.get("status") == "買い") else []   # v273: T案
         _ov_c = (uv.get("oplan") or {}) if uv else {}
         _opk = (_ov_c.get("picks") or []) if (_O_LIVE and not _V258_REC and _ov_c.get("status") == "買い") else []   # v206: O案（v258: 記録のみ）
         _pv_c = (uv.get("pplan") or {}) if uv else {}
@@ -10026,7 +10052,7 @@ def _final_page_build():
         _ix_c = (uv.get("ixplan") or {}) if (uv and _IX_LIVE) else {}   # v123: I2/I3/I4案
         _ixpk = [(lab, k, _ix_c.get(k)) for k, lab, _ in _IX_PLANS if (_ix_c.get(k) or {}).get("picks")]   # v131: 案ごとに1行
         _plans = [lab for ok, lab in ((_planA, "A案"), (_planB, "B案"), (bool(_cpk), "C案"), (bool(_dpk), "D案"),
-                                      (bool(_epk), "E案"), (bool(_fpk), "F案"), (bool(_gpk), "G案"), (bool(_ipk), "I案"), (bool(_jpk), "J案"), (bool(_spk), "S案"), (bool(_opk), "O案（検証中）" if _O_KENSHO else "O案"), (bool(_ppk), _P_FULL), (bool(_iwpk), "I案2着広げ" if _IW_LIVE else "I案2着広げ（検証中）"),
+                                      (bool(_epk), "E案"), (bool(_fpk), "F案"), (bool(_gpk), "G案"), (bool(_ipk), "I案"), (bool(_jpk), "J案"), (bool(_spk), "S案"), (bool(_tpk), "T案（検証中）"), (bool(_opk), "O案（検証中）" if _O_KENSHO else "O案"), (bool(_ppk), _P_FULL), (bool(_iwpk), "I案2着広げ" if _IW_LIVE else "I案2着広げ（検証中）"),
                                       (bool(_kpk), "K案（H2）" if _kv_c.get("mode") == "H2" else "K案"), (bool(_lpk), "L案"), (bool(_ibpk), "I案")) if ok]
         _plans += [lab for k, lab, _ in _IX_PLANS if (_ix_c.get(k) or {}).get("picks")]
         if _rarebuy:
@@ -10153,6 +10179,14 @@ def _final_page_build():
                 h += '<tr style="background:%s"><td style="color:%s;font-weight:700">S案</td><td class="combo">%s</td><td>%s<span class="tsub">（AI %.1f%%）</span></td><td>%s円</td><td>%s</td></tr>' % (
                     _S_BG, _S_COLOR, p.get("combo"), ("%g倍" % fnum(o)) if o else "—", fnum(p.get("p")) * 100,
                     f"{int(stk):,}", (('<span class="res-hit">的中 払戻%s円</span>' % f"{int(fnum(_sv_c.get('ret'))):,}") if (_sw and p.get("combo") == _sw)
+                                      else (f"{int(pay):,}円" if pay else "—")))
+            for p in _tpk:   # v273: T案
+                o = p.get("odds"); stk = fnum(p.get("stake")); _tot += stk
+                pay = (fnum(o) * stk) if (o is not None and stk) else None
+                _sw = r.get("win_combo") if r.get("status") == "settled" else None
+                h += '<tr style="background:%s"><td style="color:%s;font-weight:700">T案<br><span style="font-size:10px">（検証中）</span></td><td class="combo">%s</td><td>%s<span class="tsub">（確率%.1f%%）</span></td><td>%s円</td><td>%s</td></tr>' % (
+                    _T_BG, _T_COLOR, p.get("combo"), ("%g倍" % fnum(o)) if o else "—", fnum(p.get("p")) * 100,
+                    f"{int(stk):,}", (('<span class="res-hit">的中 払戻%s円</span>' % f"{int(fnum(_tv_c.get('ret'))):,}") if (_sw and p.get("combo") == _sw)
                                       else (f"{int(pay):,}円" if pay else "—")))
             for p in _jpk:   # v146: J案
                 o = p.get("odds"); stk = fnum(p.get("stake")); _tot += stk
@@ -10419,6 +10453,13 @@ def _final_page_build():
                         parts.append('<span class="res-hit">S案 %s 的中 払戻%s円</span>' % (win, f"{int(fnum(svd.get('ret'))):,}"))
                     else:
                         parts.append('<span class="res-miss">S案 不的中（%d点）</span>' % len(svd["picks"]))
+                # v273: T案
+                tvd = uv.get("tplan") or {}
+                if _T_LIVE and tvd.get("status") == "買い" and tvd.get("picks") and str(tvd.get("hit", "")) != "":
+                    if str(tvd.get("hit")) == "1":
+                        parts.append('<span class="res-hit">T案（検証中） %s 的中 払戻%s円</span>' % (win, f"{int(fnum(tvd.get('ret'))):,}"))
+                    else:
+                        parts.append('<span class="res-miss">T案（検証中） 不的中（%d点）</span>' % len(tvd["picks"]))
                 # v146: J案
                 jvd = uv.get("jplan") or {}
                 if _J_LIVE and jvd.get("status") == "買い" and jvd.get("picks") and str(jvd.get("hit", "")) != "":
@@ -11967,7 +12008,7 @@ def _final_page_build():
                  ("&#127775; 波乱の目 ≤20%（展示3位以下＝実弾）", (lambda: _rare_pairs_all("rare20", True))),
                  ("&#127775; 波乱の目 ≤10%（全該当・参考）", (lambda: _rare_pairs_all("rare", False))),
                  ("&#127775; 波乱の目 ≤20%（全該当・参考）", (lambda: _rare_pairs_all("rare20", False))),
-                 ("T案（当てやすい×オッズがつく）1号艇頭・8〜50倍・最大6点（v272〜・記録のみ）", _tplan_pairs_all),
+                 ("T案（検証中）当てやすい×オッズがつく・1号艇頭・8〜50倍・最大6点（v273〜・実弾）", _tplan_pairs_all),
                  ("&#129001; S案（AI）荒れ型×A級1人×モデル上位3点（v256〜・実弾）", _splan_pairs_all),
                  ("&#128311; J案 A・Bなし×1号艇頭%g倍未満（v146〜11/12・v217で終了）" % _J_ODDS_MAX, _jplan_pairs_all),
                  ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
@@ -12408,7 +12449,7 @@ def _final_page_build():
     def _dash_cum(plan):
         try:
             fn = {"A": lambda: _uv_pairs_all("dec_stable"), "B": lambda: _uv_pairs_all("dec40"),
-                  "J": _jplan_pairs_all, "S": _splan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
+                  "J": _jplan_pairs_all, "S": _splan_pairs_all, "T": _tplan_pairs_all, "O": _oplan_pairs_all, "P": _pplan_pairs_all, "P3": _pplan3_pairs_all, "P4": _pplan_rec4_pairs_all, "PN": _pplan_nag_pairs_all, "IW": _iwplan_pairs_all, "K": _kplan_pairs_all, "L": _lplan_pairs_all, "M3": _m3plan_pairs_all, "MX": _mxplan_pairs_all, "IB": _ibplan_pairs_all,
                   "E": (lambda: _form_pairs_all(True)),
                   "R10": (lambda: _rare_pairs_all("rare", True)), "R20": (lambda: _rare_pairs_all("rare20", True)),
                   "R10B": (lambda: _rbx_tier_pairs_all("R10B")), "R20B": (lambda: _rbx_tier_pairs_all("R20B"))}.get(plan)
@@ -14439,6 +14480,7 @@ def _push_sweep():
                            if (u.get("fplan") or {}).get("status") not in ("候補", None) else None,
                    lambda: _push_j(hd, jcd, rno, hm, u.get("jplan") or {}, _ml),
                    lambda: _push_s(hd, jcd, rno, hm, u.get("splan") or {}, _ml),   # v256
+                   lambda: _push_t(hd, jcd, rno, hm, u.get("tplan") or {}, _ml),   # v273
                    lambda: _push_o(hd, jcd, rno, hm, u.get("oplan") or {}, _ml),
                    lambda: _push_o_pre(hd, jcd, rno, hm, u.get("oplan") or {}, _ml),   # v212
                    lambda: _push_p(hd, jcd, rno, hm, u.get("pplan") or {}, _ml),   # v212
@@ -15045,6 +15087,7 @@ def tri_judge_cycle():
                 for _cond, _fn, _nm in (
                         (lambda: (_uvp.get("jplan") or {}).get("status") == "買い", lambda: _push_j(hd, jcd, rno, _hm, _uvp["jplan"], _ml), "J"),
                         (lambda: (_uvp.get("splan") or {}).get("status") == "買い", lambda: _push_s(hd, jcd, rno, _hm, _uvp["splan"], _ml), "S"),   # v256
+                        (lambda: (_uvp.get("tplan") or {}).get("status") == "買い", lambda: _push_t(hd, jcd, rno, _hm, _uvp["tplan"], _ml), "T"),   # v273
                         (lambda: (_uvp.get("kplan") or {}).get("status") == "買い", lambda: _push_k(hd, jcd, rno, _hm, _uvp["kplan"], _ml), "K"),
                         (lambda: (_uvp.get("lplan") or {}).get("status") == "買い", lambda: _push_l(hd, jcd, rno, _hm, _uvp["lplan"], _ml), "L"),
                         (lambda: ((_uvp.get("mplan") or {}).get("t3") or {}).get("ok"), lambda: _push_m3(hd, jcd, rno, _hm, _uvp["mplan"], _ml), "M3"),   # v185c
