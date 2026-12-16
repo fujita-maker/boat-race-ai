@@ -25,6 +25,8 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v276(2026-12-16 藤田「買うレースをもっと絞れば的中率も上がる気がする」→「1、2、3 で進めてほしい」): P案3BOXは、①A級（A1・A2）が6艇中3人以上のレースだけ買う ②展示で1号艇の順位が取れないレースは見送る（締切約5分前に公式の直前情報からもう一度取り直す）③買い目は4BOX 24点のまま。見送った分は a2／noex に記録だけ。
+#   検証9/23〜12/16・P案の条件106R（公式払戻・1点1,000円）: 今まで 的中38%・回収120%・上位3本除く83% → A級3人以上 58R 的中47%・167%・99%（前半73%／後半238%）／見送る48R 的中27%・64%（前半68%／後半55%）。⚠ 58R＝目安100R未達。24点化後の「A級3人以上」は7Rで的中0。見直し: v276から実弾30Rで回収80%未満なら記録のみに戻す。_P_V276=False で v275 と同じ。
 # v275(2026-12-15 藤田「この文字はいらない　参考にするめだから」): 参考タブの「今は買う目がありません」「このレースは買っていません」の枠を消す。買いのレースの「実際に買う目」は残す。表示だけ。
 # v274(2026-12-15 藤田「これの買い目から選ぶの？」→「進めて」): カードの「買い目」タブを「参考」に改名し、一番上に「実際に買う目」（出走表タブと同じ表）を出す。独自予想20点は参考と明記。表示だけ。
 # v273(2026-12-15 藤田「T案を実際に買いにして」): T案を実弾に（1点1,000円・最大6点）。今日の実弾合計・①②・このレースで買う合計・④成績表・通知に入る。目安未達のまま実弾（上位3本除く86.2%）。見直し: 実弾50Rで回収80%未満なら記録のみに戻す／100Rで上位3本除く90%未満なら記録のみに戻す。表示名は「T案（検証中）」（藤田指示・表記だけ。金額には数える）。_T_LIVE=False で記録のみ。
@@ -2867,7 +2869,7 @@ _NOTIFY_BAR = (
     '<button id="ntfBtn" onclick="ntfEnable()" style="padding:4px 12px;border-radius:8px;border:1px solid #1c7a38;'
     'background:#1c7a38;color:#fff;font-weight:700;cursor:pointer">通知をオンにする</button>'
     '　<span id="ntfState" class="tsub"></span>'
-    '<br><span class="tsub">&#128241; <b>スマホ通知（v138）</b>：I案・E案・F案・O案・P案3BOX（大荒れ狙い・展示1号艇1〜3位のときだけ）・I案2着広げ・波乱BOX（👑A級勝負）の「買い」は、画面を閉じていても ntfy アプリに届きます（A案はv222から記録のみのため通知なし／E・I・波乱BOXは判定時＝締切およそ7〜13分前、F・J案は締切およそ4〜6分前・v165／O案は判定時に「買い見込み」・締切約5分前に確定、P案は判定時に買い目・v212）。'
+    '<br><span class="tsub">&#128241; <b>スマホ通知（v138）</b>：I案・E案・F案・O案・P案3BOX（大荒れ狙い・展示1号艇1〜3位×A級3人以上のときだけ）・I案2着広げ・波乱BOX（👑A級勝負）の「買い」は、画面を閉じていても ntfy アプリに届きます（A案はv222から記録のみのため通知なし／E・I・波乱BOXは判定時＝締切およそ7〜13分前、F・J案は締切およそ4〜6分前・v165／O案は判定時に「買い見込み」・締切約5分前に確定、P案は判定時に買い目・v212）。'
     '確認は <a href="/api/push/test">テスト通知を送る</a>。</span></div>')
 _NOTIFY_SCRIPT = (
     "<script>(function(){"
@@ -3920,10 +3922,12 @@ def _push_p(hd, jcd, rno, closed_hm, pv, mins_left=None, final=False):
     if final:
         if pv.get("status") != "買い":
             return
-        if list(pv.get("boxes") or []) == list(pv.get("boxes0") or []):
+        if not pv.get("ex_late") and list(pv.get("boxes") or []) == list(pv.get("boxes0") or []):
             return   # 仮と同じなら2回目は送らない
         k = (hd, str(jcd), str(rno), "P1"); bx = pv.get("boxes"); head = "🟪 %s買い目が変わった" % _P_FULL
         note = "締切約5分前のオッズで決定（判定時の仮の買い目から変更）"
+        if pv.get("ex_late"):   # v276: 判定時は展示の順位か級別が無くて保留 → 取れて買いに決まった（これが1回目の通知）
+            head = "🟪 %s買い" % _P_FULL; note = "展示の順位が取れたので買いに決定（買い目はこのまま変えない）"
     else:
         if pv.get("status") != "候補" or not pv.get("boxes0"):
             return
@@ -3931,6 +3935,8 @@ def _push_p(hd, jcd, rno, closed_hm, pv, mins_left=None, final=False):
             return   # v236: 展示で1号艇4位以下は見送り見込み＝通知しない
         if _P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN:
             return   # v270: 一番人気8倍未満は見送り見込み＝通知しない
+        if _p_v276_skip(pv):
+            return   # v276: A級が少ない・展示の順位がまだ＝通知しない（取れて買いになれば決定時に通知）
         k = (hd, str(jcd), str(rno), "P0"); bx = pv.get("boxes0"); head = "🟪 %s買い" % _P_FULL
         note = ("判定時のオッズで確定した買い目（締切前に変えない・20倍未満と500倍以上は締切約5分前に外す）" if _P_V259 else "判定時のオッズでの買い目（締切約5分前に変わったときだけもう一度通知）")
     if k in _push_sent:
@@ -4090,6 +4096,11 @@ if _P_V265:
     _P_RULE = _P_RULE.replace("・20倍未満は買わない", "の3連単18点を全部（オッズで切らない・v265〜）")
 if _P_V271:   # v271: 4BOX 24点
     _P_RULE = _P_RULE.replace("{3・4・5番手}の3BOX", "{3・4・5}{2・3・5番手}の4BOX").replace("18点を全部（オッズで切らない・v265〜）", "24点を全部（オッズで切らない・v271〜）")
+# v276(2026-12-16 藤田「1、2、3 で進めてほしい」): A級3人以上だけ買う・展示の順位が取れなければ見送る（どちらも同じ買い目を記録だけ）。v276より前の記録には当てない。
+_P_V276 = True
+_P_A_MIN = 3            # A級（A1・A2）がこの人数以上のときだけ買い
+if _P_V276:
+    _P_RULE = "A級%d人以上・" % _P_A_MIN + _P_RULE
 _PN_COLOR = "#5b7fa8"   # v236: 2頭流しの記録の色
 
 
@@ -4108,6 +4119,20 @@ def _p_ex1_cls1(rc):
     except Exception:
         pass
     return rk, c1
+
+
+def _p_v276_skip(pv):
+    """v276: 見送りなら (記録のキー, 理由)、買ってよければ None。v276 の印がない記録は今まで通り（None）。"""
+    if not _P_V276 or not (pv or {}).get("v276"):
+        return None
+    if pv.get("ex1") is None:
+        return "noex", "展示で1号艇の順位が取れない（取れたときだけ買い）"
+    na = pv.get("nA")
+    if na is None:
+        return "a2", "6艇の級別が取れない（A級%d人以上のときだけ買い）" % _P_A_MIN
+    if int(na) < _P_A_MIN:
+        return "a2", "A級が%d人（%d人以上のときだけ買い）" % (int(na), _P_A_MIN)
+    return None
 
 
 def _p_nag(order, odds_now):
@@ -4168,6 +4193,9 @@ def _p_start(lane, odds_map=None, rc=None):
                     pv["ex1"] = rk
                 if c1:
                     pv["cls1"] = c1
+        if _P_V276:
+            pv["v276"] = 1
+            pv["nA"] = _o_ar_card(rc)[1] if rc is not None else None
         try:
             o0, b0 = _p_order(odds_map)
             if o0:
@@ -4276,6 +4304,12 @@ def _p_decide(pv, odds_now, now_s):
             pv["fav8"] = {"picks": picks, "boxes": ["".join(b) for b in boxes]}
         pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes],
                   reason="一番人気の3連単が%g倍（判定時）＝荒れそうにない（%g倍以上のときだけ買い・同じ買い目を記録だけ）" % (_fnum(pv.get("fav0")), _P_FAVMIN))
+        return pv
+    _s276 = _p_v276_skip(pv)
+    if _s276:   # v276: A級が少ない・展示の順位が取れない＝見送り（同じ買い目を記録だけ）
+        if picks:
+            pv[_s276[0]] = {"picks": picks, "boxes": ["".join(b) for b in boxes]}
+        pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes], reason=_s276[1] + "・同じ買い目を記録だけ")
         return pv
     if not picks:
         pv.update(status="見送り", order=order, boxes=["".join(b) for b in boxes], skip_picks=cut,
@@ -4394,6 +4428,11 @@ def _p_line(uv):
     if stt == "候補" and _P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN:   # v270
         return ('%s%s <b style="color:#8a97a5">→ 見送り見込み</b><span style="color:#8a97a5">（大崩れ %s／一番人気の3連単が%g倍＝荒れそうにない・%g倍以上のときだけ買い）</span>%s</div>'
                 % (dv, lab, pv.get("lane", ""), _fnum(pv.get("fav0")), _P_FAVMIN, sub))
+    if stt == "候補" and _p_v276_skip(pv):   # v276
+        _hold = pv.get("ex1") is None or pv.get("nA") is None
+        return ('%s%s <b style="color:#8a97a5">→ %s</b><span style="color:#8a97a5">（大崩れ %s／%s）</span>%s</div>'
+                % (dv, lab, "保留（まだ買わない）" if _hold else "見送り見込み", pv.get("lane", ""),
+                   _p_v276_skip(pv)[1] + ("・締切約5分前にもう一度確認" if _hold else ""), sub))
     if stt == "候補":
         pre = ""
         if pv.get("boxes0"):
@@ -4430,6 +4469,8 @@ def _p_sub_html(pv):
     out = ""
     for key, name, col in (("rec4", "展示1号艇4位以下の3BOX（記録のみ）", "#8a97a5"),
                            ("fav8", "一番人気8倍未満で見送った3BOX（記録のみ）", "#8a97a5"),
+                           ("a2", "A級%d人未満で見送った24点（記録のみ）" % _P_A_MIN, "#8a97a5"),
+                           ("noex", "展示の順位が取れず見送った24点（記録のみ）", "#8a97a5"),
                            ("nag", "2頭流し×1号艇B級（中穴狙い・記録のみ）", _PN_COLOR)):
         sb = (pv or {}).get(key) or {}
         if not sb.get("picks"):
@@ -4442,7 +4483,7 @@ def _p_sub_html(pv):
         else:
             what = _p_bx(sb.get("boxes"))
         out += ('<br><span style="color:%s">　└ %s %s　%d点（20倍未満は除く）%s</span>'
-                % (col, name, what, len(sb["picks"]), rs))
+                % (col, name, what, len(sb["picks"]), rs)).replace("（20倍未満は除く）", "" if key in ("a2", "noex") else "（20倍未満は除く）")
     return out
 
 
@@ -11658,7 +11699,7 @@ def _final_page_build():
         return out
 
     @_pm
-    def _pplan_pairs_all(since=None):
+    def _pplan_pairs_all(since=None, only276=False):
         """v207: P案（検証中）の精算済み (投資, 払戻)。v265: since（YYYYMMDD）以降だけも数えられる。"""
         out = []
         for r in rows:
@@ -11669,6 +11710,8 @@ def _final_page_build():
             try:
                 u = json.loads(r.get("uv_json") or "{}")
             except Exception:
+                continue
+            if only276 and not (u.get("pplan") or {}).get("v276"):
                 continue
             pv = _p_v218(u.get("pplan") or {}, r)   # v218: 新しい決まりで数え直す
             if pv.get("status") == "買い" and pv.get("picks") and str(pv.get("hit", "")) != "":
@@ -12024,7 +12067,7 @@ def _final_page_build():
                  ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
                  (("&#129001; O案を買い見込みの通知で買った場合（判定時のBOX・参考）" if _O_V253 else "&#129001; O案を買い見込みの通知で買った場合（判定時の9点・参考・v235b）"), _oplan_pre_pairs_all),
                  ("&#129001; O案の見送り側 市場1号艇1着30〜50%帯（紙の数字・参考・v252まで）", _oplan_paper_pairs_all),
-                ((("&#129002; P案3BOX（大荒れ狙い・" + ("実弾" if _P_LIVE else "検証中") + "）5艇以上崩れ×展示1号艇1〜3位×{1・2・4}{1・4・6}{3・4・5番手}" + ("{2・3・5番手}のBOX24点全部（v271から・それより前は18点）" if _P_V271 else "") + ("" if _P_V271 else "のBOX18点全部（v265から・それより前も18点で数え直し）" if _P_V265 else "・20倍未満切り（v236〜・お金には数えない）") if _P_V236
+                ((("&#129002; P案3BOX（大荒れ狙い・" + ("実弾" if _P_LIVE else "検証中") + "）5艇以上崩れ×展示1号艇1〜3位×" + ("A級3人以上（v276から）×" if _P_V276 else "") + "{1・2・4}{1・4・6}{3・4・5番手}" + ("{2・3・5番手}のBOX24点全部（v271から・それより前は18点）" if _P_V271 else "") + ("" if _P_V271 else "のBOX18点全部（v265から・それより前も18点で数え直し）" if _P_V265 else "・20倍未満切り（v236〜・お金には数えない）") if _P_V236
                    else "&#129002; P案3BOX版（検証中）5艇以上崩れ×{1・2・4}{1・4・6}{3・4・5番手}・20倍未満切り（v219〜・お金には数えない）") if _P_V224
                    else "&#129002; P案（検証中）5艇以上崩れ×{1・2・4番手}BOX・20倍未満切り（v218の決まりで数え直し・お金には数えない）"), _pplan_pairs_all),
                  *(((("&#129002; └ P案3BOX 展示1号艇4位以下（記録のみ・v236〜）", _pplan_rec4_pairs_all),
@@ -12562,6 +12605,8 @@ def _final_page_build():
                         src = "見込み：<b>買い</b>　仮の買い目 %s%s" % (_p_bx(v.get("boxes0")), "" if _P_LIVE else "（検証中・金額に数えない）")
                     if key == "pplan" and _P_FAVMIN and v.get("fav0") is not None and _fnum(v.get("fav0")) < _P_FAVMIN:   # v270
                         src = "見込み：<b>見送り</b>（一番人気の3連単が%g倍＝荒れそうにない）" % _fnum(v.get("fav0"))
+                    elif key == "pplan" and _p_v276_skip(v):   # v276
+                        src = "見込み：<b>%s</b>（%s）" % ("保留・まだ買わない" if (v.get("ex1") is None or v.get("nA") is None) else "見送り", _p_v276_skip(v)[1])
                     cands.append((str(r.get("closed_at") or ""), r, nm, col, src))
                 elif (ok and v.get("status") == "見送り" and _dash_mins(r.get("closed_at")) > 0
                       and (key != "kplan" or "混戦（平均" in str(v.get("reason", "")))):
@@ -12768,6 +12813,11 @@ def _final_page_build():
                         cum_html += '<br><span class="hx-n">直近30日 %dR・%d本・<b>%.1f%%</b>（%s）</span>' % (
                             len(_p30), sum(1 for x in _p30 if x[1] > 0), (_R / _S * 100) if _S else 0,
                             ("BOX18点で数え直し・v271からは24点" if _P_V271 else "BOX18点で数え直し"))
+                    if _P_V276:   # v276: 絞った後だけの実績（30Rで見直し）
+                        _p276 = _pplan_pairs_all(only276=True)
+                        _S = sum(x[0] for x in _p276); _R = sum(x[1] for x in _p276)
+                        cum_html += '<br><span class="hx-n">A級%d人以上にしてから %dR・%d本・<b>%s</b>（30Rで見直し）</span>' % (
+                            _P_A_MIN, len(_p276), sum(1 for x in _p276 if x[1] > 0), ("%.1f%%" % (_R / _S * 100)) if _S else "—")
                 except Exception as _e:
                     print("[P案 30日]", _e, flush=True)
             trs += ('<tr><td><span class="hx-sq" style="background:%s"></span><b>%s</b> <span class="hx-n">%s</span></td>'
@@ -14797,7 +14847,7 @@ def _tri_settle_rows_core(rows, data, now, hd):
                 _h3 = [p for p in _b3["picks"] if p.get("combo") == win_combo]
                 _b3["hit"] = 1 if _h3 else 0
                 _b3["ret"] = int(sum((p.get("stake", 0) or 0) * (pay / 100.0) for p in _h3))
-            for _sk in ("rec4", "nag", "fav8"):   # v236 / v270: fav8＝一番人気8倍未満で見送った分（記録のみ）: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
+            for _sk in ("rec4", "nag", "fav8", "a2", "noex"):   # v236 / v270: fav8＝一番人気8倍未満で見送った分（記録のみ）: 展示1号艇4位以下の3BOX・2頭流し×1号艇B級（どちらも記録のみ）
                 _sb = (uv["pplan"] or {}).get(_sk)
                 if isinstance(_sb, dict) and _sb.get("picks"):
                     _hs = [p for p in _sb["picks"] if p.get("combo") == win_combo]
@@ -15178,12 +15228,19 @@ def tri_judge_cycle():
                     except Exception as _pe:
                         print("[push F]", _pe, flush=True)
                 if _need_p:
-                    if _P_V236 and _pv.get("v236") and (_pv.get("ex1") is None or not _pv.get("cls1")):
+                    _hold276 = bool(_P_V276 and _pv.get("v276") and (_pv.get("ex1") is None or _pv.get("nA") is None))
+                    if _P_V236 and _pv.get("v236") and (_pv.get("ex1") is None or not _pv.get("cls1") or _hold276):
                         try:   # v236: 判定時に展示が無かったら、決定時に取り直す
                             _rcp = find_race(fetch_openapi(hd), int(r["jcd"]), int(r["rno"]))
                             if _rcp:
+                                if _hold276:
+                                    _rcp = _rc_live_preview(_rcp, hd, int(r["jcd"]), int(r["rno"]))   # v276: openapi に無ければ公式の直前情報から
                                 _rk, _c1 = _p_ex1_cls1(_rcp)
                                 _pv = dict(_pv)
+                                if _hold276:
+                                    _pv["ex_late"] = 1
+                                    if _pv.get("nA") is None:
+                                        _pv["nA"] = _o_ar_card(_rcp)[1]
                                 if _rk is not None:
                                     _pv["ex1"] = _rk
                                 if _c1:
