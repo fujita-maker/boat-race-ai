@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v281(2026-12-17 藤田「出走表が見にくくなってるよ」): v280の「1艇2段」をやめる。スマホでは上に1艇1行の出走表、その下に6艇の棒グラフをまとめて並べる（表示だけ・PCは変えない）。注記はスマホだけ短い言い方にする。
 # v280(2026-12-17 藤田「携帯で見る時に棒グラフとかが途切れてる」「参考とか展開を押すと画面が一番下までいってしまう」): 表示だけ（判定・買い目・台帳・通知は変えない）。
 #   ①スマホ幅（760px以下）では6艇の表を1艇2段にし、棒グラフと注記を2段目いっぱいに出す ②タブを押しても押した場所が動かないようにする（タブは全カード一緒に切り替わり、上のカードの高さが変わるのが原因だった）
 #   ③30秒ごとの自動更新の後も、見ていたレースの位置に戻す
@@ -2963,18 +2964,31 @@ body.hx .fcard{padding:14px 10px 12px}
 body.hx .hx-row>div,body.hx .fcard>div{min-width:0}
 body.hx .hx-row{grid-template-columns:72px minmax(0,1fr) auto}
 body.hx .b6w{display:block!important}
-body.hx table.b6,body.hx table.b6>tbody{display:block;width:100%!important}
-body.hx table.b6 tr{display:grid;grid-template-columns:42px 28px 146px minmax(34px,1fr) minmax(30px,1fr);align-items:center;border-top:1px solid #e3ddd0;padding:4px 0}
-body.hx table.b6 tr:first-child{border-top:0;padding:0}
-body.hx table.b6 th,body.hx table.b6 td{border:0!important;padding:1px 2px!important;min-width:0;font-family:inherit}
-body.hx table.b6 td:nth-child(1),body.hx table.b6 td:nth-child(4),body.hx table.b6 th:nth-child(n+5){white-space:normal!important}
-body.hx table.b6 th:nth-child(6),body.hx table.b6 td:nth-child(6){grid-column:1/-1;white-space:normal!important}
-body.hx table.b6 td:nth-child(6) div{white-space:normal!important}
+body.hx table.b6{display:block;width:100%!important}
+body.hx table.b6>tbody{display:grid;grid-template-columns:44px 30px 148px minmax(38px,1fr) minmax(32px,auto)}
+body.hx table.b6 tr{display:contents}
+body.hx table.b6 th,body.hx table.b6 td{border:0!important;padding:2px!important;min-width:0;font-family:inherit;background:inherit}
+body.hx table.b6 td:nth-child(-n+5){border-top:1px solid #e9e3d7!important;padding:5px 2px!important;display:flex;align-items:center;gap:3px}
+body.hx table.b6 td:nth-child(3){display:block}
+body.hx table.b6 td:nth-child(4){flex-direction:column;justify-content:center;align-items:flex-end;gap:0;line-height:1.2}
+body.hx table.b6 td:nth-child(5){justify-content:flex-end}
+body.hx table.b6 th:nth-child(6){order:1;grid-column:1/-1;white-space:normal!important;margin-top:8px;padding:7px 2px 3px!important;border-top:1px solid #d8cfbe!important}
+body.hx table.b6 td:nth-child(6){order:2;grid-column:1/-1;display:grid;grid-template-columns:24px minmax(0,1fr);align-items:center;white-space:normal!important;padding:3px 2px!important}
+body.hx table.b6 td:nth-child(6)::before{width:18px;height:18px;line-height:18px;border:1px solid;border-radius:4px;text-align:center;font-weight:800;font-size:11px}
+body.hx table.b6 tr:nth-child(2)>td:nth-child(6)::before{content:"1";background:#fff;color:#222;border-color:#b7bec6}
+body.hx table.b6 tr:nth-child(3)>td:nth-child(6)::before{content:"2";background:#222;color:#fff;border-color:#222}
+body.hx table.b6 tr:nth-child(4)>td:nth-child(6)::before{content:"3";background:#e23b3b;color:#fff;border-color:#e23b3b}
+body.hx table.b6 tr:nth-child(5)>td:nth-child(6)::before{content:"4";background:#2f6fd6;color:#fff;border-color:#2f6fd6}
+body.hx table.b6 tr:nth-child(6)>td:nth-child(6)::before{content:"5";background:#f2d21b;color:#222;border-color:#d9bb12}
+body.hx table.b6 tr:nth-child(7)>td:nth-child(6)::before{content:"6";background:#2e9e4f;color:#fff;border-color:#2e9e4f}
+body.hx table.b6 td:nth-child(6)>div{grid-column:2;white-space:normal!important;margin-top:1px!important}
+body.hx .spx{display:none}
 body.hx table.b6 .abw{display:flex!important;width:100%}
 body.hx table.b6 .abb{flex:1 1 auto;width:auto!important;max-width:none!important;min-width:0}
 body.hx .fcard .ft-sec>table,body.hx .fcard .ft-sec .ft-real{width:100%;font-size:12px;line-break:strict}
 body.hx .fcard .ft-sec>table th,body.hx .fcard .ft-sec>table td{white-space:normal;padding:6px 3px;overflow-wrap:anywhere}
 body.hx .fcard .ft-sec>table td:nth-child(2),body.hx .fcard .ft-sec>table td:nth-child(3),body.hx .fcard .ft-sec>table td:nth-child(4){overflow-wrap:normal;word-break:keep-all}
+body.hx .fcard .ft-sec>table:not(.b6) th:nth-child(3),body.hx .fcard .ft-sec>table:not(.b6) th:nth-child(4){white-space:nowrap}
 }
 """
 # v152: 折りたたみの開閉を60秒ごとの自動更新でも保つ（このブラウザだけに記録。使えない時は何もしない）
@@ -6927,14 +6941,14 @@ def _pw2_note(it):
     例「今節：平均5.0着（4レース）　1コース：4回中2回1着（50%）」。回数が10回未満は「少なめ」と添える。"""
     parts = []
     if it.get("k_n"):
-        parts.append("今節：平均<b>%.1f着</b>（%dレース）" % (it.get("k_pl") or 0, it.get("k_n")))
+        parts.append('今節<span class="spx">：平均</span> <b>%.1f着</b>（%d<span class="spx">レース</span>）' % (it.get("k_pl") or 0, it.get("k_n")))
     else:
         parts.append("今節：まだ走っていない")
     n = int(it.get("c_n") or 0)
     if n:
         w = int(round((it.get("c_win") or 0) * n))
-        parts.append("%sコース：<b>%d回中%d回1着</b>（%.0f%%）%s%s" % (it.get("c_course"), n, w, 100.0 * w / n,
-                                                         ("・平均ST <b>%.2f</b>" % it["c_st"]) if it.get("c_st") else "",   # v227
+        parts.append('%sコース<span class="spx">：</span> <b>%d回中%d回1着</b>（%.0f%%）%s%s' % (it.get("c_course"), n, w, 100.0 * w / n,
+                                                         ('<span class="spx">・平均</span>ST <b>%.2f</b>' % it["c_st"]) if it.get("c_st") else "",   # v227
                                                          "・回数少なめ" if n < 10 else ""))
     elif it.get("c_course"):
         parts.append("%sコース：今年の記録なし" % it.get("c_course"))
