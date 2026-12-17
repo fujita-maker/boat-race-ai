@@ -25,6 +25,9 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v282(2026-12-17 藤田「M案みたいに朝に候補レースを出すようにして」): ③今日の予定に「P案の候補」を追加。A級3人以上のレースから、選手の前付けのくせ（data/maezuke_stats.json・毎晩 tools/maezuke_stats.py が足す）で「展示で5艇以上動く確率」を朝に出す。
+#   ◎40%以上／○20%以上／△その日の上位3件（10%以上）。買い目は判定時のオッズで決まるので朝は出さない。買いの判定・買い目・金額・通知・台帳は変えない（表示だけ）。
+#   検証（3/1〜9/22で学習・9/23〜12/16の85日で確認）: ◎54R 76%が5艇以上・P案の条件63%／○44R 18%・16%／△71R 8%・7%。拾えたP案の条件 46/82（56%）。_P_MORNING=False で v281 と同じ。
 # v281(2026-12-17 藤田「出走表が見にくくなってるよ」): v280の「1艇2段」をやめる。スマホでは上に1艇1行の出走表、その下に6艇の棒グラフをまとめて並べる（表示だけ・PCは変えない）。注記はスマホだけ短い言い方にする。
 # v280(2026-12-17 藤田「携帯で見る時に棒グラフとかが途切れてる」「参考とか展開を押すと画面が一番下までいってしまう」): 表示だけ（判定・買い目・台帳・通知は変えない）。
 #   ①スマホ幅（760px以下）では6艇の表を1艇2段にし、棒グラフと注記を2段目いっぱいに出す ②タブを押しても押した場所が動かないようにする（タブは全カード一緒に切り替わり、上のカードの高さが変わるのが原因だった）
@@ -5504,6 +5507,110 @@ def _m_cand(rc):
             "exskip": bool(_M3_EXGATE and c1 >= _M3_TARGET and not ok)}   # v245
 
 
+# ---- v282: P案の朝の候補（表示だけ）----
+_P_MORNING = True
+_PC_HI, _PC_MID, _PC_LOW, _PC_TOP = 0.40, 0.20, 0.10, 3
+# 特徴: 2〜6号艇の [2コース以上内へ入る率の対数, 内へ入るコース数の平均の対数]×5, 4〜6号艇の最大の率, 場の乱れ率, R/12, A級人数, 6号艇A級, 5号艇A級
+_PC_W = [-0.14497, 0.04595, 0.09075, 0.02624, -0.06023, 0.0067, 0.15569, 0.02795, 0.45687, 0.50411, 4.68273, 30.56618, -0.19835, -0.18819, 0.32459, -0.11543]
+_PC_B = -0.87818
+_PC_ST = {"t": 0.0, "d": None}
+_PC_DAY = {"k": None, "d": {}}
+
+
+def _pc_stats():
+    """data/maezuke_stats.json（GitHub の最新→無ければデプロイ時のファイル）。3時間キャッシュ（失敗も覚える）。"""
+    now_ = time.time()
+    if _PC_ST["t"] and now_ - _PC_ST["t"] < 3 * 3600:
+        return _PC_ST["d"]
+    _PC_ST["t"] = now_
+    d = None
+    try:
+        d = _gh_json("maezuke_stats.json")
+    except Exception:
+        d = None
+    if not (d and d.get("r")):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "maezuke_stats.json"), encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = None
+    _PC_ST["d"] = d
+    return d
+
+
+def _pc_prob(rc, jcd, rno, st):
+    """(展示で5艇以上動く確率, A級の人数)。出走表が足りなければ (None, None)。"""
+    R = (rc or {}).get("racers") or {}
+    a = [R.get(str(i)) or R.get(i) or {} for i in range(1, 7)]
+    if not all(x.get("number") for x in a) or not st:
+        return None, None
+    x, jp = [], []
+    for i in range(1, 6):
+        h = (st.get("r") or {}).get(str(a[i]["number"])) or [0, 0, 0]
+        j = (h[1] + 0.16) / (h[0] + 8.0)
+        x += [math.log(j + 0.003), math.log((h[2] + 0.24) / (h[0] + 8.0) + 0.003)]
+        if i >= 3:
+            jp.append(j)
+    cl = [int(_fnum(q.get("rank_number")) or 4) for q in a]
+    na = sum(1 for c in cl if c in (1, 2))
+    v = (st.get("v") or {}).get(str(int(jcd))) or [0, 0]
+    x += [max(jp), (v[1] + 0.15) / (v[0] + 10.0), int(rno) / 12.0, na, 1.0 if cl[5] <= 2 else 0.0, 1.0 if cl[4] <= 2 else 0.0]
+    z = _PC_B + sum(p * q for p, q in zip(_PC_W, x))
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z)))), na
+
+
+def _pc_day(data, hd):
+    """その日の候補 {(jcd, rno): (確率, 印, A級人数)}。終わったレースも含めて1日分で順位を付ける（途中で△が入れ替わらない）。"""
+    st = _pc_stats()
+    if not st:
+        return {}
+    k = (hd, st.get("asof"))
+    if _PC_DAY["k"] == k and _PC_DAY["d"]:
+        return _PC_DAY["d"]
+    al = []
+    for jcd in range(1, 25):
+        for rno in range(1, 13):
+            rc = find_race(data, jcd, rno)
+            if rc is None:
+                continue
+            p, na = _pc_prob(rc, jcd, rno, st)
+            if p is not None and na >= _P_A_MIN:
+                al.append((p, jcd, rno, na))
+    al.sort(key=lambda t: (-t[0], t[1], t[2]))
+    out = {}
+    for i, (p, jcd, rno, na) in enumerate(al):
+        mk = "◎" if p >= _PC_HI else "○" if p >= _PC_MID else "△" if (i < _PC_TOP and p >= _PC_LOW) else ""
+        if mk:
+            out[(jcd, rno)] = (p, mk, na)
+    _PC_DAY["k"], _PC_DAY["d"] = k, out
+    return out
+
+
+def _pc_state(rc, pv, na):
+    """(状態のHTML, まだ見込みがあるか, 展示後に条件がそろったか)。pv=判定済みなら台帳の pplan。"""
+    gray = '<span class="tsub">%s</span>'
+    if pv is not None:
+        if pv.get("status") == "買い" or (pv.get("status") == "候補" and not _p_v276_skip(pv)
+                                        and not (pv.get("ex1") is not None and int(pv["ex1"]) > _P_EX1_MAX)
+                                        and not (_P_FAVMIN and pv.get("fav0") is not None and _fnum(pv.get("fav0")) < _P_FAVMIN)):
+            return '<b style="color:#1c7a38">&#128994; 買い</b><span class="tsub">（買い目は①とカード）</span>', True, True
+        return gray % "見送り（理由はカードのP案の行）", False, False
+    lm = _lane_map(rc)
+    if not all(lm.get(f) for f in range(1, 7)):
+        return gray % "展示待ち", True, False
+    n = sum(1 for f, c in lm.items() if f != c)
+    if n < _P_MOVE_MIN:
+        return gray % ("見送りの見込み（%s）" % ("枠なり" if n == 0 else "動いたのは%d艇" % n)), False, False
+    e1 = _ex1_rank(rc)
+    if e1 is None:
+        return gray % ("%d艇が動いた・展示タイム待ち" % n), True, False
+    if e1 > _P_EX1_MAX:
+        return gray % ("見送りの見込み（%d艇が動いたが、展示で1号艇%d位）" % (n, e1)), False, False
+    if na is None or na < _P_A_MIN:
+        return gray % "見送りの見込み（A級が足りない）", False, False
+    return '<b style="color:#1c7a38">買いの見込み</b><span class="tsub">（%d艇が動いた・展示%d位／オッズで最終決定）</span>' % (n, e1), True, True
+
+
 def _m_line(uv):
     """カード内のM案の1行（記録のみ）。"""
     mv = (uv or {}).get("mplan") or {}
@@ -10772,6 +10879,14 @@ def _final_page_build():
         fupcoming = []   # v103: F案の判定がこれから来る未締切レース
         icands = []      # v110: I案の買い予定(展示で0.1秒以上速い艇がいる未判定レース)
         mcands = []      # v205: M案3点版の候補
+        pcands = []      # v282: P案の朝の候補
+        _pcd = {}; _pct = {}
+        if _P_MORNING:
+            try:
+                _pcd = _pc_day(data, now.strftime("%Y%m%d"))
+                _pct = {(str(r.get("jcd")), str(r.get("rno"))): r for r in today}
+            except Exception as _e:
+                print("[P案候補]", _e, flush=True)
         for jcd in range(1, 25):
             for rno in range(1, 13):
                 rc = find_race(data, jcd, rno)
@@ -10783,6 +10898,17 @@ def _final_page_build():
                 closed = _tri_parse_closed(_tri_closed_at(rc), now.date())
                 if closed is None or (closed - now).total_seconds() <= 0:
                     continue
+                if _P_MORNING:   # v282: 朝の候補＋朝は予想外でも展示後に条件がそろったレース
+                    try:
+                        _pr = _pct.get((str(jcd), str(rno)))
+                        _c = _pcd.get((jcd, rno))
+                        _pna = _c[2] if _c else _pc_prob(rc, jcd, rno, _pc_stats())[1]
+                        _ps, _pl, _pok = _pc_state(rc, (_uvj_of(_pr).get("pplan") or {}) if _pr is not None else None, _pna)
+                        if _c or _pok:
+                            pcands.append({"closed": closed, "jcd": jcd, "rno": rno, "p": _c[0] if _c else None,
+                                           "mk": _c[1] if _c else "", "na": _pna, "st": _ps, "live": _pl})
+                    except Exception as _e:
+                        print("[P案候補]", _e, flush=True)
                 if _M_EVAL:   # v205: M案3点版の候補（買い目はこの時点のもの）
                     try:
                         _mc = _m_cand(rc)
@@ -11654,7 +11780,31 @@ def _final_page_build():
                       '<div class="hx-note" style="margin-top:4px">%s</div>' % (_M_COLOR, len(_live), _nx, _tb, _em, _nt))
         except Exception as _e:
             print("[M案候補ブロック]", _e, flush=True)
-        return {"E": fh, "F": gh, "G": g8, "I": i8, "A": h, "M": mc_card + m8, "MC": mc_sec}   # v127: 並び替えのため部品で返す / v186: M案 / v205: 候補
+        # v282: P案の朝の候補
+        pc_sec = ""
+        if _P_MORNING:
+            try:
+                pcands.sort(key=lambda c: c["closed"])
+                _lv = [c for c in pcands if c["live"]]
+                _rw = "".join('<div style="padding:8px 0;border-top:1px solid #ddd3ea;display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline">'
+                              '<b style="color:%s;font-size:16px;min-width:1.2em">%s</b><b>%s</b><b>%s%dR</b><span class="tsub">%s・A級%s人</span><span>%s</span></div>'
+                              % (_P_COLOR, c["mk"] or "＋", c["closed"].strftime("%H:%M"), ven(c["jcd"]), c["rno"],
+                                 ("乱れる確率%.0f%%" % (c["p"] * 100)) if c["p"] is not None else "朝は予想外", c["na"], c["st"]) for c in pcands)
+                _nx2 = ""
+                if _lv:
+                    _nx2 = ('<div style="margin-top:6px">次の候補　<b style="font-size:18px;color:%s">%s</b>　%s%dR　あと%d分</div>'
+                            % (_P_COLOR, _lv[0]["closed"].strftime("%H:%M"), ven(_lv[0]["jcd"]), _lv[0]["rno"],
+                               max(0, int((_lv[0]["closed"] - now).total_seconds() // 60))))
+                _pc_note = ('A級3人以上のレースから、選手の前付けのくせで「展示で5艇以上動く確率」を出しています。過去85日で実際に動いたのは <b>◎76%</b>（1日0.6件）／○18%（0.5件）／△8%（0.8件・参考）。'
+                            '<b>買うのは、展示で5艇以上動き・1号艇の展示が1〜3位・一番人気8倍以上がそろって通知が来たレースだけ</b>です。'
+                            '買い目は判定時のオッズで決まるため、朝は出ません。朝に予想できないP案も4割強あります（＋で後から出ます）。')
+                pc_sec = ('<h3 style="margin:14px 0 2px;color:%s;font-size:15px">&#127754; P案の候補 <small style="font-weight:400">%d件</small></h3>%s%s'
+                          '<div class="hx-note" style="margin-top:4px">%s</div>'
+                          % (_P_COLOR, len(_lv), _nx2, ('<div style="margin-top:6px">%s</div>' % _rw) if _rw else
+                             '<div class="tsub" style="margin-top:6px">これから締切のレースに、P案の候補はありません。</div>', _pc_note))
+            except Exception as _e:
+                print("[P案候補ブロック]", _e, flush=True)
+        return {"E": fh, "F": gh, "G": g8, "I": i8, "A": h, "M": mc_card + m8, "MC": pc_sec + mc_sec}   # v127: 並び替えのため部品で返す / v186: M案 / v205: 候補
     # ---- 通算（全期間）の回収率と95%信頼区間 ----
     # v61: 「本数を絞れば回収率が上がる」は成り立たない、を毎日画面で見えるようにする枠。
     #   ランダムに減らしても期待値は変わらず、ブレ(信頼区間)が広がるだけ。小さいバケットの
