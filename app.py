@@ -25,6 +25,9 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v280(2026-12-17 藤田「携帯で見る時に棒グラフとかが途切れてる」「参考とか展開を押すと画面が一番下までいってしまう」): 表示だけ（判定・買い目・台帳・通知は変えない）。
+#   ①スマホ幅（760px以下）では6艇の表を1艇2段にし、棒グラフと注記を2段目いっぱいに出す ②タブを押しても押した場所が動かないようにする（タブは全カード一緒に切り替わり、上のカードの高さが変わるのが原因だった）
+#   ③30秒ごとの自動更新の後も、見ていたレースの位置に戻す
 # v279(2026-12-17 藤田「T案の実弾を「AとB 両方」だけにして」): T案は A（展示進入で2〜4艇が動いた）と B（判定時の3連単オッズから見た1号艇の1着率50%以上 かつ 展示タイム1〜2位）が両方そろったレースだけ買う。外れたら見送り（同じ買い目を skip_picks に記録だけ）。目の選び方・1点1,000円・最大6点は同じ。
 #   検証9/23〜12/16（締切10分前の板・公式払戻）: 両方 13R 的中9本69% 投資65,000 払戻262,200 回収403%（前半8R 264%／後半5R 587%・直近30日3R 583%・上位3本除く183%）／Aだけ 24R 44%／Bだけ 80R 85%／どちらでもない 111R 83%。⚠ 13R＝目安100R未達・約200通りから結果を見て選んだ条件＝この回収率は続かない前提。見直し: v279から実弾20Rで回収100%未満なら記録のみに戻す。_T_V279=False で v278 と同じ。
 # v278(2026-12-17 藤田「展示で動いたのが2〜4艇だったレースだけ…このモデルにして」): T案は、展示進入で2〜4艇がコースを動いたレースだけ買う。枠なり・5〜6艇・進入が取れないレースは見送り（同じ買い目を skip_picks に記録だけ）。目の選び方・1点1,000円・最大6点は同じ。
@@ -2950,6 +2953,29 @@ body.hx .fcard{border-color:#e8dccb;background:#fffdf9}body.hx .bar{display:none
 .hx-row{grid-template-columns:72px 1fr auto;grid-template-areas:"t r a" "c c c" "x x x"}
 .hx-row .hx-ex{grid-area:auto;grid-column:1/-1}.hx-row .hx-time{grid-area:t}.hx-row .hx-race{grid-area:r}.hx-row .hx-amt{grid-area:a}.hx-row>div:nth-child(3){grid-area:c}.hx-row .hx-combos{grid-area:x}
 .hx-kpis{justify-content:flex-start}.hx-kpis b{font-size:18px}}
+"""
+# v280: スマホ幅の6艇の表（1艇2段・棒は2段目いっぱい）とカードの余白
+_SP_CSS = """
+@media(max-width:760px){
+body.hx .hx-main{padding-left:12px;padding-right:12px}
+body.hx .hx-foldin{padding:0 8px 10px}
+body.hx .fcard{padding:14px 10px 12px}
+body.hx .hx-row>div,body.hx .fcard>div{min-width:0}
+body.hx .hx-row{grid-template-columns:72px minmax(0,1fr) auto}
+body.hx .b6w{display:block!important}
+body.hx table.b6,body.hx table.b6>tbody{display:block;width:100%!important}
+body.hx table.b6 tr{display:grid;grid-template-columns:42px 28px 146px minmax(34px,1fr) minmax(30px,1fr);align-items:center;border-top:1px solid #e3ddd0;padding:4px 0}
+body.hx table.b6 tr:first-child{border-top:0;padding:0}
+body.hx table.b6 th,body.hx table.b6 td{border:0!important;padding:1px 2px!important;min-width:0;font-family:inherit}
+body.hx table.b6 td:nth-child(1),body.hx table.b6 td:nth-child(4),body.hx table.b6 th:nth-child(n+5){white-space:normal!important}
+body.hx table.b6 th:nth-child(6),body.hx table.b6 td:nth-child(6){grid-column:1/-1;white-space:normal!important}
+body.hx table.b6 td:nth-child(6) div{white-space:normal!important}
+body.hx table.b6 .abw{display:flex!important;width:100%}
+body.hx table.b6 .abb{flex:1 1 auto;width:auto!important;max-width:none!important;min-width:0}
+body.hx .fcard .ft-sec>table,body.hx .fcard .ft-sec .ft-real{width:100%;font-size:12px;line-break:strict}
+body.hx .fcard .ft-sec>table th,body.hx .fcard .ft-sec>table td{white-space:normal;padding:6px 3px;overflow-wrap:anywhere}
+body.hx .fcard .ft-sec>table td:nth-child(2),body.hx .fcard .ft-sec>table td:nth-child(3),body.hx .fcard .ft-sec>table td:nth-child(4){overflow-wrap:normal;word-break:keep-all}
+}
 """
 # v152: 折りたたみの開閉を60秒ごとの自動更新でも保つ（このブラウザだけに記録。使えない時は何もしない）
 _HX_FOLD_SCRIPT = (
@@ -6369,7 +6395,7 @@ def _boat6_table(ex, info=None, hl=None, color=None):
               if (_JB_SHOW and info and all((info.get(f) or {}).get("jb") for f in range(1, 7))) else
               ('<th %s>能力指数<span style="font-weight:400"> (平均50・枠は見ない)／1着確率(枠込み)%s</span></th>' % (th % "left", "／棒の下＝今節の平均着順（小さいほど好調）・今日のコースでの1着回数（v202）" if _PW2_SHOW else "")))
              if _ABIL_BAR else "")
-    h = ('<table style="border-collapse:collapse;margin:0;width:auto;font-size:12px;line-height:1.35">'
+    h = ('<table class="b6" style="border-collapse:collapse;margin:0;width:auto;font-size:12px;line-height:1.35">'
          '<tr><th %s>艇</th><th %s>級</th><th %s><span style="display:inline-block;width:20px"></span>'
          '<span style="display:inline-block;width:30px;text-align:right">勝率</span>'
          '<span style="display:inline-block;width:46px;text-align:right">2連率</span>'
@@ -6517,17 +6543,17 @@ def _abil_bar(v, top=None, w=260, p1=None, p1_top=None):
     grid = "".join('<span style="position:absolute;left:%.1f%%;top:0;bottom:0;width:1px;background:#dde2e8"></span>' % pc(g)
                    for g in range(int(lo) + 5, int(hi), 5) if g != 50)
     if p1_top is not None and p1 is not None:   # v242: スマホで切れないよう、実践データの1着%は棒の左に出す
-        return ('<span style="display:inline-flex;align-items:center;gap:6px">'
+        return ('<span class="abw" style="display:inline-flex;align-items:center;gap:6px">'
                 '<span style="font-size:13px;min-width:34px;text-align:right;white-space:nowrap;%s">%.0f%%</span>'
-                '<span style="position:relative;display:inline-block;width:%dpx;max-width:48vw;height:16px;background:#f3f5f8;border-radius:3px">'
+                '<span class="abb" style="position:relative;display:inline-block;width:%dpx;max-width:48vw;height:16px;background:#f3f5f8;border-radius:3px">'
                 '%s<span style="position:absolute;left:0;top:2px;height:12px;width:%.1f%%;border-radius:0 3px 3px 0;background:%s;"></span>'
                 '<span style="position:absolute;left:%.1f%%;top:-2px;bottom:-2px;width:2px;margin-left:-1px;background:#9a5b2e"></span></span>'
                 '<span style="font-size:12px;min-width:30px;%s">%.1f</span></span>') % (
             "font-weight:800;color:#e8820c" if p1_top else "color:#5c6b7a", p1 * 100,
             w, grid, pc(v), "#e8820c" if is_top else "#3a7bd5", pc(50),
             "font-weight:800;color:#1b1f24" if is_top else "color:#5c6b7a", v)
-    return ('<span style="display:inline-flex;align-items:center;gap:6px">'
-            '<span style="position:relative;display:inline-block;width:%dpx;max-width:48vw;height:16px;background:#f3f5f8;border-radius:3px">'
+    return ('<span class="abw" style="display:inline-flex;align-items:center;gap:6px">'
+            '<span class="abb" style="position:relative;display:inline-block;width:%dpx;max-width:48vw;height:16px;background:#f3f5f8;border-radius:3px">'
             '%s<span style="position:absolute;left:0;top:2px;height:12px;width:%.1f%%;border-radius:0 3px 3px 0;'
             'background:%s;"></span>'
             '<span style="position:absolute;left:%.1f%%;top:-2px;bottom:-2px;width:2px;margin-left:-1px;background:#9a5b2e"></span></span>'
@@ -8204,7 +8230,9 @@ _FT_CSS = (".ft-real{width:100%;font-size:13px}.ft-real th,.ft-real td{padding:6
            ".ftai-t th{color:#8a97a5;font-weight:600;font-size:11px}.ftai-t td span+span{margin-left:2px}.ftai-buy td{background:#fbf1d6;font-weight:700}"
            ".ftai-tag{display:inline-block;margin-left:6px;font-size:10px;font-weight:800;color:#fff;background:#1f5c3b;border-radius:999px;padding:1px 7px;vertical-align:middle}")
 _FT_HEAD_JS = ("<script>try{var _t=localStorage.getItem('ftab');if(_t)document.documentElement.setAttribute('data-ft',_t)}catch(e){}"
-               "function ftab(k){document.documentElement.setAttribute('data-ft',k);try{localStorage.setItem('ftab',k)}catch(e){}}</script>")
+               "function ftab(k,el){var y=el?el.getBoundingClientRect().top:null;document.documentElement.setAttribute('data-ft',k);"
+               "if(y!==null){var d=el.getBoundingClientRect().top-y;if(d)window.scrollBy(0,d);}"   # v280: 押したタブを同じ高さに保つ
+               "try{localStorage.setItem('ftab',k)}catch(e){}}</script>")
 
 
 # ============ v262(2026-12-08 藤田「タブがわかりにくい　このサイトをもっとオシャレで見やすい高級な感じにしたい」) ============
@@ -8566,7 +8594,7 @@ def _ft_wrap(h, hd, jcd, rno, rc, settled=False):
             except Exception as _e:
                 ai = '<div class="tsub">独自予想を出せませんでした（%s）</div>' % _html_mod.escape(repr(_e))
         bar = '<div class="ftabs">%s</div>' % "".join(
-            '<a class="t-%s" onclick="ftab(\'%s\')">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
+            '<a class="t-%s" onclick="ftab(\'%s\',this)">%s</a>' % (k, k, lab) for k, lab in _FT_TABS)
         real = ""   # v274: 実際に買う目を参考予想のタブの一番上にも出す（出走表タブの表の写し）
         if i0 >= 0 and i1 > 0:
             real = kai[i0:i1 + len("</table>")].replace("<table>", '<table class="ft-real">', 1)
@@ -9321,7 +9349,7 @@ def _final_page_build():
         ".stars{color:#b8860b;font-size:16px}.tsub{color:#5c6b7a;font-size:12px}"
         ".ct{font-weight:700}.combo{font-weight:700}"
         ".kpi{display:flex;gap:14px;flex-wrap:wrap}.kpi div{background:#fff;border:1px solid #dbe2ea;border-radius:12px;padding:10px 14px;min-width:120px}"
-        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS + (_FT_CSS if _FT_ON else "") + (_LUX_CSS if _LUX_ON else "")
+        ".kpi b{font-size:19px}.res-hit{color:#1c7a38;font-weight:800}.res-miss{color:#b23b3b}") + _HX_CSS + (_FT_CSS if _FT_ON else "") + (_LUX_CSS if _LUX_ON else "") + _SP_CSS
     head = ('<!doctype html><html lang="ja"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="refresh" content="30">'   # v211: 60→30秒（決定を早く見せる）
@@ -10117,7 +10145,7 @@ def _final_page_build():
                 ld0 = _lane_desc(rc, bi) if len(ex) >= 4 else None
             except Exception:
                 ld0 = None
-            out = ('<div style="margin-top:4px;text-align:left"><div style="display:inline-block;vertical-align:top">%s</div>%s</div>'
+            out = ('<div style="margin-top:4px;text-align:left"><div class="b6w" style="display:inline-block;vertical-align:top">%s</div>%s</div>'
                    % (_boat6_table(ex, _inf), ('<div style="display:inline-block;vertical-align:top;margin-left:8px">%s</div>'
                                                % _i_lane_html(ld0)) if ld0 else ""))
             _ex_cache[ck] = out
@@ -13370,6 +13398,23 @@ bNext.onclick=go;fab.onclick=go;
 bDone.onclick=function(){set(K,get(K,'1')==='1'?'0':'1');apply();};
 sel.onchange=function(){set(KV,sel.value);apply();};
 apply();setInterval(apply,60000);
+})();
+/* v280: 自動更新の後も、見ていた場所に戻す（90秒以内に開き直したときだけ） */
+(function(){
+var K='hxpos';
+function cards(){return [].slice.call(document.querySelectorAll('.fcard')).filter(function(c){return c.offsetParent!==null&&c.querySelector('.fhead .ct');});}
+function nm(c){return (c.querySelector('.fhead .ct').firstChild||{}).textContent||'';}
+function save(){try{
+ var o={t:Date.now(),y:window.pageYOffset},cs=cards();
+ for(var i=0;i<cs.length;i++){var r=cs[i].getBoundingClientRect();if(r.bottom>80&&r.top<window.innerHeight){o.n=nm(cs[i]).trim();o.d=r.top;break;}}
+ sessionStorage.setItem(K,JSON.stringify(o));}catch(e){}}
+function back(){try{
+ var o=JSON.parse(sessionStorage.getItem(K)||'null');if(!o||Date.now()-o.t>90000||!o.y)return;
+ if(o.n){var c=cards().filter(function(x){return nm(x).trim()===o.n;})[0];if(c){window.scrollTo(0,c.getBoundingClientRect().top+window.pageYOffset-o.d);return;}}
+ window.scrollTo(0,o.y);}catch(e){}}
+try{history.scrollRestoration='manual'}catch(e){}
+back();window.addEventListener('load',back,{once:true});
+window.addEventListener('pagehide',save);window.addEventListener('beforeunload',save);
 })();</script>"""
 
 
