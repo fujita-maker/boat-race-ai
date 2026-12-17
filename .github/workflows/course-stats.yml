@@ -37,6 +37,8 @@ jobs:
         run: python tools/racer_sex.py update || true
       - name: Update kimarite stats from openapi (v261)
         run: python tools/kimarite_stats.py update || true
+      - name: Update maezuke stats from openapi (v282)
+        run: python tools/maezuke_stats.py update || true
       - name: Import fan handbook (manual only)
         if: ${{ github.event.inputs.fan != '' && github.event.inputs.fan != null }}
         run: |
@@ -46,7 +48,7 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/course_stats.json data/racer_sex.json data/kimarite_stats.json
+          git add data/course_stats.json data/racer_sex.json data/kimarite_stats.json data/maezuke_stats.json
           git add data/fan_course.json 2>/dev/null || true
           if git diff --staged --quiet; then
             echo "no change - nothing to commit"
