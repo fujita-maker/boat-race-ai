@@ -25,6 +25,8 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v277(2026-12-17 藤田「2、3で進めて」): T案に記録だけ追加（買い目・金額・通知・実弾の合計は変えない）。①展示で動いた艇数 nmove を tplan に残し、④成績表に「5艇以上動いた」「4艇以下」の内訳を出す ②進入コースも見るモデルで同じT案の条件を当てた版を tcplan に記録のみ。
+#   検証9/23〜12/16（oddsts 締切10分前・公式払戻）: 今のT案 228R 的中21.9%・回収98.5%・上位3本除く83.6%（うち5艇以上 8R 的中0）／進入コース版 310R 的中21.6%・回収90.9%・上位3本除く80.4%。着順の予測は良くなるが回収率は上がらない＝差し替えない。_T_REC277=False で v276 と同じ。
 # v276(2026-12-16 藤田「買うレースをもっと絞れば的中率も上がる気がする」→「1、2、3 で進めてほしい」): P案3BOXは、①A級（A1・A2）が6艇中3人以上のレースだけ買う ②展示で1号艇の順位が取れないレースは見送る（締切約5分前に公式の直前情報からもう一度取り直す）③買い目は4BOX 24点のまま。見送った分は a2／noex に記録だけ。
 #   検証9/23〜12/16・P案の条件106R（公式払戻・1点1,000円）: 今まで 的中38%・回収120%・上位3本除く83% → A級3人以上 58R 的中47%・167%・99%（前半73%／後半238%）／見送る48R 的中27%・64%（前半68%／後半55%）。⚠ 58R＝目安100R未達。24点化後の「A級3人以上」は7Rで的中0。見直し: v276から実弾30Rで回収80%未満なら記録のみに戻す。_P_V276=False で v275 と同じ。
 # v275(2026-12-15 藤田「この文字はいらない　参考にするめだから」): 参考タブの「今は買う目がありません」「このレースは買っていません」の枠を消す。買いのレースの「実際に買う目」は残す。表示だけ。
@@ -5247,10 +5249,10 @@ _T_COLOR = "#ad5a00"
 _T_BG = "#fff1e0"
 
 
-def _t_pick(rc, odds_map=None):
-    """v272: T案の判定（判定時に1回だけ・後から変えない）。"""
+def _t_pick(rc, odds_map=None, probs=None):
+    """v272: T案の判定（判定時に1回だけ・後から変えない）。v277: probs で確率の計算を差し替えられる（記録用）。"""
     try:
-        P, exok = _m_probs(rc)
+        P, exok = (probs or _m_probs)(rc)
         if not exok:
             return {"status": "見送り", "reason": "展示がそろっていない"}
         if not odds_map:
@@ -5274,6 +5276,60 @@ def _t_pick(rc, odds_map=None):
         return out
     except Exception as e:
         return {"status": "見送り", "reason": "T案の計算でエラー（%s）" % e}
+
+
+# ---- v277: 進入の記録（買い目には使わない）----
+_T_REC277 = True
+# 進入コースも見る着順モデル。2026/1/1〜9/22 で学習（9/23以降は検証用に使っていない）。
+#   特徴: _M_W と同じ19個（「1号艇×」の3つは「1コースの艇×」）＋ 展示進入2〜6コース ＋ 2着・3着の温度
+_TC_W = [-0.5791, -0.634, -0.857, -1.0646, -1.2062, 0.5982, 0.1014, 0.1261, 0.1586, 0.062, -0.3018, -0.3292, -0.4961, 0.0, -0.0552, -0.1565, 0.1743, -0.0288, -0.1803, -0.742, -0.7952, -0.8802, -1.1475, -1.8256, -0.4625, -0.8283]
+
+
+def _t_courses(rc):
+    """展示の進入コース [1号艇, …, 6号艇]。6艇そろっていなければ None。"""
+    P = ((rc or {}).get("preview") or {}).get("racers") or {}
+    try:
+        c = [int((P.get(str(i)) or P.get(i) or {}).get("course_number") or 0) for i in range(1, 7)]
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return c if sorted(c) == [1, 2, 3, 4, 5, 6] else None
+
+
+def _tc_probs(rc):
+    """v277: 進入コースも見る3連単120通りの確率。進入が分からなければ使わない。"""
+    X, exok = _m_feats(rc)
+    cs = _t_courses(rc)
+    if not cs:
+        return {}, False
+    wind = X[0, 17]
+    in1 = np.array([1.0 if c == 1 else 0.0 for c in cs])
+    X[:, 15] = in1 * X[:, 5]
+    X[:, 16] = in1 * X[:, 12]
+    X[:, 17] = in1 * wind
+    cd = np.array([[1.0 if c == k else 0.0 for k in range(2, 7)] for c in cs])
+    w = np.array(_TC_W)
+    u = np.concatenate([X, cd], axis=1) @ w[:24]
+    e = [np.exp(u * tt - (u * tt).max()) for tt in (1.0, math.exp(w[24]), math.exp(w[25]))]
+    out = {}
+    for a, b, c in itertools.permutations(range(6), 3):
+        out["%d-%d-%d" % (a + 1, b + 1, c + 1)] = float(
+            (e[0][a] / e[0].sum()) * (e[1][b] / (e[1].sum() - e[1][a])) * (e[2][c] / (e[2].sum() - e[2][a] - e[2][b])))
+    return out, exok
+
+
+def _t_rec277(rc, tv):
+    """v277: T案の記録に、展示でコースが動いた艇数を足す（判定・買い目は変えない）。"""
+    cs = _t_courses(rc) if _T_REC277 else None
+    if not cs or not tv:
+        return tv
+    return dict(tv, nmove=sum(1 for i, c in enumerate(cs, 1) if c != i))
+
+
+def _tc_pick(rc, odds_map=None):
+    """v277: 進入コース版のT案（記録のみ・実弾の合計や通知には入れない）。"""
+    if not _t_courses(rc):
+        return {"status": "見送り", "reason": "展示の進入が取れていない"}
+    return _t_pick(rc, odds_map, probs=_tc_probs)
 
 
 def _t_line(uv):
@@ -11633,7 +11689,7 @@ def _final_page_build():
         return out
 
     @_pm
-    def _tplan_pairs_all():
+    def _tplan_pairs_all(key="tplan", mv=None):
         """v272: T案（記録のみ）の精算済み (投資, 払戻) をレース単位で。"""
         out = []
         for r in rows:
@@ -11643,7 +11699,9 @@ def _final_page_build():
                 u = json.loads(r.get("uv_json") or "{}")
             except Exception:
                 continue
-            sv = u.get("tplan") or {}
+            sv = u.get(key) or {}
+            if mv and not (isinstance(sv.get("nmove"), int) and mv[0] <= sv["nmove"] <= mv[1]):   # v277: 動いた艇数の内訳
+                continue
             if sv.get("status") == "買い" and sv.get("picks") and str(sv.get("hit", "")) != "":
                 out.append((sum(fnum(p.get("stake")) for p in sv["picks"]), fnum(sv.get("ret"))))
         return out
@@ -12062,6 +12120,9 @@ def _final_page_build():
                  ("&#127775; 波乱の目 ≤10%（全該当・参考）", (lambda: _rare_pairs_all("rare", False))),
                  ("&#127775; 波乱の目 ≤20%（全該当・参考）", (lambda: _rare_pairs_all("rare20", False))),
                  ("T案（検証中）当てやすい×オッズがつく・1号艇頭・8〜50倍・最大6点（v273〜・実弾）", _tplan_pairs_all),
+                 *((("└ T案のうち 展示で5艇以上動いた（内訳・v277〜）", (lambda: _tplan_pairs_all("tplan", (5, 6)))),
+                    ("└ T案のうち 動いたのは4艇以下（内訳・v277〜）", (lambda: _tplan_pairs_all("tplan", (0, 4)))),
+                    ("└ T案 進入コース版（記録のみ・お金には数えない・v277〜）", (lambda: _tplan_pairs_all("tcplan")))) if _T_REC277 else ()),
                  ("&#129001; S案（AI）荒れ型×A級1人×モデル上位3点（v256〜・実弾）", _splan_pairs_all),
                  ("&#128311; J案 A・Bなし×1号艇頭%g倍未満（v146〜11/12・v217で終了）" % _J_ODDS_MAX, _jplan_pairs_all),
                  ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
@@ -14871,6 +14932,8 @@ def _tri_settle_rows_core(rows, data, now, hd):
             uv["lplan"] = _j_settle(uv.get("lplan"), win_combo, pay)
         if uv.get("tplan"):   # v272: T案（記録のみ）
             uv["tplan"] = _j_settle(uv.get("tplan"), win_combo, pay)
+        if uv.get("tcplan"):   # v277: T案 進入コース版（記録のみ）
+            uv["tcplan"] = _j_settle(uv.get("tcplan"), win_combo, pay)
         if uv.get("mplan"):   # v185: M案の精算(J案と同じ形・点ごとに金額が違ってもよい)
             uv["mplan"] = _j_settle(uv.get("mplan"), win_combo, pay)
             _t3 = dict((uv["mplan"] or {}).get("t3") or {})
@@ -15096,7 +15159,8 @@ def tri_judge_cycle():
                                           "kplan": _kv0,   # v147 K案（v155 判定時に決定）
                                           "midev": _mv0,
                                           "lplan": _lv0,   # v150 L案（v155 判定時に決定）
-                                          "tplan": (_t_pick(rc, odds_map) if _T_EVAL else {}),   # v272 T案（記録のみ）
+                                          "tplan": (_t_rec277(rc, _t_pick(rc, odds_map)) if _T_EVAL else {}),   # v272 T案（記録のみ）
+                                          "tcplan": (_tc_pick(rc, odds_map) if (_T_EVAL and _T_REC277) else {}),   # v277 進入コース版（記録のみ）
                                           "mplan": (_m_pick(rc, odds_map) if _M_EVAL else {}),   # v185 M案（当てやすいレース・記録のみ）
                                           "ibplan": (_ibv0 := (_ib_pick(boats, odds_map) if _IB_LIVE else {})),   # v154 新I案
                                           "ibwide": (_iw_from_ib(_ibv0, odds_map) if _IW_EVAL else {}),   # v208 I案2着広げ（検証中）
