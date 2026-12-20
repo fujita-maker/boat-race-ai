@@ -25,6 +25,12 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v283(2026-12-20 藤田「S案を回収率的中率良くしたい」→「1、2両方入れて」): S案だけの変更（ほかの案の判定・買い目・金額は変えない）。
+#   1) 公式の直前情報から補ったレースで空欄だった 展示ST・チルト・調整重量・風速・波高 も読んで、S案のAIに渡す。そろわないときは見送り（仮の3点を記録だけ・sv["inc"]）。風向きは買い目にほぼ影響しないので補わない。
+#   2) 買うのは1〜6Rだけ。7〜12Rは同じ3点を記録だけ（sv["r7"]）。
+#   検証（本番モデル・学習に使っていない7/1〜12/19・公式払戻・3点）: 欠けたまま 405R 的中14.6%・109%・上位3本除く87% → そろえて 269R 17.5%・122%・104% → さらに1〜6R 203R 19.2%・139%・115%（7〜12R 66R 12.1%・71%）。
+#   2025/2〜の学習外モデル: 1〜6R 834R 14.3%・113.5%・102.6%／7〜12R 233R 9.4%・61.5%。⚠ 1〜6Rは約20通りの分け方から見つけたので偶然の可能性が残る。
+#   見直し: v283から実弾50Rで回収80%未満なら記録のみ、100Rで上位3本除く90%未満なら記録のみ。_S_V283=False で v282 と同じ。
 # v282(2026-12-17 藤田「M案みたいに朝に候補レースを出すようにして」): ③今日の予定に「P案の候補」を追加。A級3人以上のレースから、選手の前付けのくせ（data/maezuke_stats.json・毎晩 tools/maezuke_stats.py が足す）で「展示で5艇以上動く確率」を朝に出す。
 #   ◎40%以上／○20%以上／△その日の上位3件（10%以上）。買い目は判定時のオッズで決まるので朝は出さない。買いの判定・買い目・金額・通知・台帳は変えない（表示だけ）。
 #   検証（3/1〜9/22で学習・9/23〜12/16の85日で確認）: ◎54R 76%が5艇以上・P案の条件63%／○44R 18%・16%／△71R 8%・7%。拾えたP案の条件 46/82（56%）。_P_MORNING=False で v281 と同じ。
@@ -3468,6 +3474,70 @@ def _s_ensure(hd, today_data=None):
             return False
 
 
+_S_V283 = True
+_S_R_MAX = 6          # v283: 実弾は1〜6Rだけ（7〜12Rは記録だけ）
+
+
+def _s_missing(rc):
+    """v283: S案のモデルに要る直前情報のうち、そろっていない項目名。欠場などで1艇だけ無いのは許す。"""
+    pv = (rc or {}).get("preview") or {}
+    pr = pv.get("racers") or {}
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    out = []
+    for nm, k in (("展示タイム", "exhibition_time"), ("展示ST", "start_timing"), ("チルト", "tilt_adjustment"), ("進入", "course_number")):
+        if sum(1 for f in range(1, 7) if num((pr.get(str(f)) or {}).get(k))) < 5:
+            out.append(nm)
+    for nm, k in (("風速", "wind_speed"), ("波高", "wave_height")):
+        if not num(pv.get(k)):
+            out.append(nm)
+    return out
+
+
+def _s_fill(rc, hd, jcd, rno):
+    """v283: openapi にまだ無い直前情報を、公式の直前情報ページの値で埋めたコピーを返す（S案だけが使う。元の rc は変えない）。"""
+    if rc is None or not _s_missing(rc):
+        return rc
+    s = (fetch_beforeinfo(hd, jcd, rno) or {}).get("s") or {}
+    if not s:
+        return rc
+    import copy as _copy
+    rc2 = _copy.deepcopy(rc)
+    pv = rc2.get("preview")
+    if not isinstance(pv, dict):
+        pv = rc2["preview"] = {}
+    pr = pv.get("racers")
+    if not isinstance(pr, dict):
+        pr = pv["racers"] = {}
+    for f in range(1, 7):
+        d = pr.get(str(f))
+        if not isinstance(d, dict):
+            d = pr[str(f)] = {"entry_number": f}
+        for k, q in (("start_timing", "st"), ("tilt_adjustment", "tilt"), ("weight_adjustment", "wadj")):
+            if d.get(k) in (None, "") and (s.get(q) or {}).get(f) is not None:
+                d[k] = s[q][f]
+    for k, q in (("wind_speed", "wind"), ("wave_height", "wave")):
+        if pv.get(k) in (None, "") and s.get(q) is not None:
+            pv[k] = s[q]
+    return rc2
+
+
+def _s_v283(v, miss, rno):
+    """v283: 情報がそろわない・7〜12R は、買いの条件に合っても見送り（同じ3点は skip_picks に記録だけ）。"""
+    v["v283"] = 1
+    if miss:
+        v["miss"] = miss
+    if v.get("status") != "買い":
+        return v
+    if miss:
+        why = "直前情報がそろわない（%s）" % "・".join(miss); v["inc"] = 1
+    elif int(rno) > _S_R_MAX:
+        why = "条件は合うが%dR（1〜%dRだけ買い・同じ3点を記録だけ）" % (int(rno), _S_R_MAX); v["r7"] = 1
+    else:
+        return v
+    v.update(status="見送り", skip_picks=v.get("picks") or [], picks=[], reason=why)
+    return v
+
+
 def _s_pick(rc, hd, jcd, rno, odds_map, data=None):
     """v256: S案の判定（判定時に1回）。"""
     if not _S_LIVE or _SM is None:
@@ -3475,9 +3545,13 @@ def _s_pick(rc, hd, jcd, rno, odds_map, data=None):
     try:
         if not _s_ensure(hd, data):
             return {"status": "見送り", "reason": "モデル準備エラー（%s）" % _S.get("err"), "picks": []}
+        if _S_V283:
+            rc = _s_fill(rc, hd, jcd, rno)
         with _S["lock"]:
             pred = _SM.predict_race(_S["model"], _S["state"], rc, int(hd), int(jcd), int(rno))
         v = _SM.s_judge(pred, rc)
+        if _S_V283 and pred:
+            v = _s_v283(v, _s_missing(rc), rno)
         om = odds_map or {}
         for key in ("picks", "skip_picks"):
             for p in v.get(key) or []:
@@ -10012,7 +10086,8 @@ def _final_page_build():
                           _jplan_stats(), live=True, color=_J_COLOR, plan="J") if _J_LIVE else "")
                # v256: S案（AIモデル）
                + (_uv_row("&#129001; S案（AI）：モデルの1号艇1着確率≤30%%・A級が6人中1人・モデル1位の1着確率≤40%%のレースで、<b>モデル上位3点の3連単</b>"
-                          "（1点×%s円・v256〜／学習に使っていない期間 7〜9月123%%・9〜12月123%%・3〜6月130%%、上位3本除く92〜108%%）" % f"{_S_UNIT:,}",
+                          "%s（1点×%s円・v256〜／%s）" % ((("を<b>1〜%dRだけ</b>買う。直前情報がそろわないときは見送り" % _S_R_MAX), f"{_S_UNIT:,}", "v283〜の形の過去成績 7/1〜12/19 203R 139%・2025年2月〜 834R 113.5%（上位3本除く103%）") if _S_V283 else
+                                                                    ("", f"{_S_UNIT:,}", "学習に使っていない期間 7〜9月123%・9〜12月123%・3〜6月130%、上位3本除く92〜108%")),
                           _splan_stats(), live=True, color=_S_COLOR, plan="S") if _S_LIVE else "")
                # v206: O案＝進入崩れ×1号艇1コース×市場の1号艇1着率35〜45%で、1号艇頭9点
                + (_uv_row("&#129001; O案（検証中・v253〜）：展示進入が<b>枠なり崩れ</b>で1号艇は1コースのレースのうち、<b>荒れやすい</b>（①1号艇の全国勝率3位以下 ②締切約5分前の市場の1号艇1着40%%未満 ③A級3人以上 のうち2つ以上）なら、"
@@ -11930,8 +12005,8 @@ def _final_page_build():
         return out
 
     @_pm
-    def _splan_pairs_all():
-        """v256: S案の精算済み (投資, 払戻) をレース単位で。"""
+    def _splan_pairs_all(only283=False, skip=None):
+        """v256: S案の精算済み (投資, 払戻) をレース単位で。v283: only283=v283からの実弾だけ／skip="r7"|"inc"=見送った3点の仮の結果。"""
         out = []
         for r in rows:
             if r.get("status") != "settled":
@@ -11941,6 +12016,12 @@ def _final_page_build():
             except Exception:
                 continue
             sv = u.get("splan") or {}
+            if skip:
+                if sv.get(skip) and sv.get("skip_picks") and str(sv.get("skip_hit", "")) != "":
+                    out.append((sum(fnum(p.get("stake")) for p in sv["skip_picks"]), fnum(sv.get("skip_ret"))))
+                continue
+            if only283 and not sv.get("v283"):
+                continue
             if sv.get("status") == "買い" and sv.get("picks") and str(sv.get("hit", "")) != "":
                 out.append((sum(fnum(p.get("stake")) for p in sv["picks"]), fnum(sv.get("ret"))))
         return out
@@ -12389,6 +12470,9 @@ def _final_page_build():
                     ("└ T案 見送り：どちらでもない（仮の結果・お金には数えない・v279〜）", (lambda: _tplan_pairs_all("tplan", skip=True, ab=(0, 0)))),
                     ("└ T案 進入コース版（全進入・記録のみ・お金には数えない・v277〜）", (lambda: _tplan_pairs_all("tcplan")))) if _T_REC277 else ()),
                  ("&#129001; S案（AI）荒れ型×A級1人×モデル上位3点（v256〜・実弾）", _splan_pairs_all),
+                 *((("└ S案 v283から（1〜%dRだけ・直前情報をそろえて計算・実弾）" % _S_R_MAX, (lambda: _splan_pairs_all(only283=True))),
+                    ("└ S案 見送り：%d〜12R（仮の結果・お金には数えない・v283〜）" % (_S_R_MAX + 1), (lambda: _splan_pairs_all(skip="r7"))),
+                    ("└ S案 見送り：直前情報がそろわない（仮の結果・お金には数えない・v283〜）", (lambda: _splan_pairs_all(skip="inc")))) if _S_V283 else ()),
                  ("&#128311; J案 A・Bなし×1号艇頭%g倍未満（v146〜11/12・v217で終了）" % _J_ODDS_MAX, _jplan_pairs_all),
                  ((("&#129001; O案（検証中）荒れやすい崩れレース×3連単BOX上位5個×200〜500倍（v253〜・お金には数えない）" if _O_V253 else "&#129001; O案（検証中）進入崩れ×1号艇本命 9点（v215〜お金には数えない）") if _O_KENSHO else "&#129001; O案（実弾）進入崩れ×1号艇本命 9点（v206〜・11/12〜11/21は検証中・v234から実弾）"), _oplan_pairs_all),
                  (("&#129001; O案を買い見込みの通知で買った場合（判定時のBOX・参考）" if _O_V253 else "&#129001; O案を買い見込みの通知で買った場合（判定時の9点・参考・v235b）"), _oplan_pre_pairs_all),
@@ -13146,6 +13230,14 @@ def _final_page_build():
                             _P_A_MIN, len(_p276), sum(1 for x in _p276 if x[1] > 0), ("%.1f%%" % (_R / _S * 100)) if _S else "—")
                 except Exception as _e:
                     print("[P案 30日]", _e, flush=True)
+            if _S_V283 and d.get("plan") == "S":   # v283: 変更後だけの実績（50Rで見直し）
+                try:
+                    _s283 = _splan_pairs_all(only283=True)
+                    _S0 = sum(x[0] for x in _s283); _R0 = sum(x[1] for x in _s283)
+                    cum_html += '<br><span class="hx-n">1〜%dRだけにしてから %dR・%d本・<b>%s</b>（50Rで見直し）</span>' % (
+                        _S_R_MAX, len(_s283), sum(1 for x in _s283 if x[1] > 0), ("%.1f%%" % (_R0 / _S0 * 100)) if _S0 else "—")
+                except Exception as _e:
+                    print("[S案 v283]", _e, flush=True)
             trs += ('<tr><td><span class="hx-sq" style="background:%s"></span><b>%s</b> <span class="hx-n">%s</span></td>'
                     '<td>%dR</td><td>%d</td><td>%s</td><td>%s</td><td><b>%s</b></td><td class="hx-cum">%s</td></tr>'
                     % (d["color"], nm, sub, int(s_.get("buy") or 0), int(s_.get("hits") or 0),
@@ -13941,6 +14033,40 @@ _BI_PF = {"on": False, "last": None, "jobs": 0, "ok": 0}
 _BI_TLS = _thr_bi.local()
 
 
+def _parse_bi_s(soup):
+    """v283: 直前情報ページから S案のモデルに要る残りの項目。{"st":{枠:秒(Fはマイナス)},"tilt":{},"wadj":{},"wind":m,"wave":cm}。"""
+    o = {"st": {}, "tilt": {}, "wadj": {}, "wind": None, "wave": None}
+    for tb in soup.find_all("tbody"):
+        trs = tb.find_all("tr")
+        if len(trs) < 3:
+            continue
+        tds = trs[0].find_all("td", recursive=False)
+        if len(tds) < 6 or "is-boatColor" not in " ".join(tds[0].get("class") or []):
+            continue
+        t0 = tds[0].get_text(strip=True)
+        if not re.fullmatch(r"[1-6]", t0):
+            continue
+        t = tds[5].get_text(strip=True)
+        if re.fullmatch(r"-?\d\.\d", t):
+            o["tilt"][int(t0)] = float(t)
+        t3 = trs[2].find(["td", "th"])
+        t = t3.get_text(strip=True) if t3 else ""
+        if re.fullmatch(r"\d{1,2}\.\d", t):
+            o["wadj"][int(t0)] = float(t)
+    for el in soup.select('[class*="table1_boatImage1"]'):
+        m = re.fullmatch(r"([1-6])\s+(F?)(\.\d\d)", el.get_text(" ", strip=True))
+        if m:
+            o["st"][int(m.group(1))] = float("0" + m.group(3)) * (-1 if m.group(2) else 1)
+    w = " ".join(el.get_text(" ", strip=True) for el in soup.select('[class*="weather1_body"]'))
+    m = re.search(r"風速\s*(\d+)\s*m", w)
+    if m:
+        o["wind"] = int(m.group(1))
+    m = re.search(r"波高\s*(\d+)\s*cm", w)
+    if m:
+        o["wave"] = int(m.group(1))
+    return o
+
+
 def _parse_beforeinfo(html):
     """boatrace.jp 直前情報ページから {"ex": {枠: 展示タイム}, "lane": [コース1〜6の艇番]}。"""
     try:
@@ -13974,7 +14100,12 @@ def _parse_beforeinfo(html):
         lane = nums[:6]     # 展示タイムが出ている時だけ信用する(公開前の既定並びを「枠なり」と誤表示しないため)
     if not ex and not lane:
         return None
-    return {"ex": ex, "lane": lane}
+    out = {"ex": ex, "lane": lane}
+    try:   # v283: S案用に 展示ST・チルト・調整重量・風速・波高 も読む（ex と lane は今までどおり。失敗しても影響しない）
+        out["s"] = _parse_bi_s(soup)
+    except Exception as e:
+        print("[bi-s]", e, flush=True)
+    return out
 
 
 # v130(2026-09-23 藤田指摘「買いか見送るか出ない」): 展示は締切の30〜40分前に出るのに、公式の直前情報を
