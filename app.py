@@ -25,6 +25,10 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v284(2026-12-21 藤田「蒲郡5R 8分前だけどシステムに出てこない」→「欠場した時もそれはそれでレースは出してほしい」):
+#   直前情報で1〜2艇だけ進入・展示タイムが両方とも空（＝欠場など）で、残り4艇以上はそろっているときは、
+#   「進入待ち」で7分前まで判定を先送りせず、その場で判定して一覧に出す。判定の中身・買い目・金額は変えない
+#   （先送りした後の7分前の判定と同じ処理を早めに通すだけ）。_ABSENT_NOWAIT=False で v283 と同じ。
 # v283(2026-12-20 藤田「S案を回収率的中率良くしたい」→「1、2両方入れて」): S案だけの変更（ほかの案の判定・買い目・金額は変えない）。
 #   1) 公式の直前情報から補ったレースで空欄だった 展示ST・チルト・調整重量・風速・波高 も読んで、S案のAIに渡す。そろわないときは見送り（仮の3点を記録だけ・sv["inc"]）。風向きは買い目にほぼ影響しないので補わない。
 #   2) 買うのは1〜6Rだけ。7〜12Rは同じ3点を記録だけ（sv["r7"]）。
@@ -1588,6 +1592,23 @@ def _lane_map(race):
 def _lane_known(race):
     lm = _lane_map(race)
     return all(lm.get(f) for f in range(1, 7))
+
+
+_ABSENT_NOWAIT = True   # v284
+
+
+def _absent_frames(race):
+    """v284: 直前情報で進入も展示タイムも空の艇（欠場など）。残り4艇以上の進入がそろっているときだけ返す。それ以外は []。"""
+    pr = ((race.get("preview") or {}).get("racers") or {})
+    lm = _lane_map(race)
+    miss = [f for f in range(1, 7) if not lm.get(f)]
+    if not miss or len(miss) > 2 or (6 - len(miss)) < 4:
+        return []
+    for f in miss:
+        r_ = pr.get(str(f)) or pr.get(f) or {}
+        if r_.get("exhibition_time") not in (None, "") or r_.get("start_timing") not in (None, ""):
+            return []
+    return miss
 
 
 def _lane_map_result(race):
@@ -15495,7 +15516,8 @@ def tri_judge_cycle():
                 # v157: openapi の直前情報が遅れていても、公式の直前情報が出ていればそれで判定する
                 rc = _rc_live_preview(rc, hd, jcd, rno)
                 if (not _lane_known(rc)) and mins > _TRI_LANE_FALLBACK:
-                    continue
+                    if not (_ABSENT_NOWAIT and _absent_frames(rc)):   # v284: 欠場で進入が欠けているだけなら待たない
+                        continue
                 boats = extract_boats(rc)
                 if sum(1 for b in boats if b.get("nat") is not None) < 4:
                     rows.append({"ts": now.strftime("%Y-%m-%d %H:%M:%S"), "date": hd, "jcd": jcd, "rno": rno,
