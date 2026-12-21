@@ -25,6 +25,9 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Boatrace Myoumi API")
 
+# v284(2026-12-21 藤田「進入がもっとわかりやすくしてほしい　見逃す時がある」): 表示だけ（判定・買い目・金額・台帳・通知は変えない）。
+#   進入を「1〜6コースの艇番を艇の色の四角で並べる」形にし、枠なり崩れは橙の帯「⚠ 進入崩れ ○艇動いた」、動いた艇は赤枠で目立たせる。
+#   本番で展示から変わったときは赤の帯。カード（黄色い枠）と各案ブロックの進入表示（_i_lane_html）を同じ見た目にそろえる。
 # v283(2026-12-20 藤田「S案を回収率的中率良くしたい」→「1、2両方入れて」): S案だけの変更（ほかの案の判定・買い目・金額は変えない）。
 #   1) 公式の直前情報から補ったレースで空欄だった 展示ST・チルト・調整重量・風速・波高 も読んで、S案のAIに渡す。そろわないときは見送り（仮の3点を記録だけ・sv["inc"]）。風向きは買い目にほぼ影響しないので補わない。
 #   2) 買うのは1〜6Rだけ。7〜12Rは同じ3点を記録だけ（sv["r7"]）。
@@ -1696,6 +1699,57 @@ def _shinnyu_label(r):
     return "低"
 
 
+_LANE_BC = {1: ("#ffffff", "#222", "#999"), 2: ("#222222", "#fff", "#222"), 3: ("#d7263d", "#fff", "#d7263d"),
+             4: ("#1f5fbf", "#fff", "#1f5fbf"), 5: ("#f2c500", "#222", "#c9a400"), 6: ("#1c9a4a", "#fff", "#1c9a4a")}
+
+
+def _lane_order(txt):
+    """'1-2-4-3-5-6' → [1,2,4,3,5,6]（内側コース順の艇番）。読めなければ None。"""
+    try:
+        o = [int(x) for x in str(txt or "").split("-")]
+    except ValueError:
+        return None
+    return o if sorted(o) == [1, 2, 3, 4, 5, 6] else None
+
+
+def _lane_vis(txt, label="進入", kind=None, note=""):
+    """v284: 進入をひと目で分かる形で出す。kind: None=展示から自動判定 / "real_same" / "real_changed"。
+    1〜6コースに入った艇番を艇の色の四角で並べ、枠番と違うコースに入った艇は赤枠＋下に▲。"""
+    o = _lane_order(txt)
+    if not o:
+        return ""
+    moved = [f for i, f in enumerate(o) if f != i + 1]
+    chips = ""
+    for i, f in enumerate(o):
+        bg, fg, bd = _LANE_BC[f]
+        mv = f != i + 1
+        chips += ('<span style="display:inline-block;text-align:center;margin-right:%dpx;vertical-align:top">' % (6 if moved else 3)
+                  + '<span style="display:inline-block;width:22px;height:22px;line-height:22px;border-radius:4px;'
+                  'font-weight:800;font-size:14px;background:%s;color:%s;border:%s">%d</span>'
+                  '<span style="display:block;font-size:9px;line-height:11px;color:%s">%s</span></span>') % (
+            bg, fg, ("1px solid %s;box-shadow:0 0 0 2px #fff,0 0 0 4px #e0301e" % bd if mv else "1px solid %s" % bd), f,
+            ("#e0301e" if mv else "#8a97a5"), ("▲%dコ" % (i + 1) if mv else "%dコ" % (i + 1)))
+    if kind == "real_changed":
+        tag = ('<span style="display:inline-block;background:#b23b3b;color:#fff;font-weight:800;border-radius:6px;'
+               'padding:2px 8px;font-size:13px">⚠ 本番で進入が変わった（%d艇）</span>') % len(moved)
+        box = "background:#fdecec;border:2px solid #b23b3b"
+    elif kind == "real_same":
+        tag = '<span style="color:#5c6b7a;font-size:12px;font-weight:700">本番も展示どおり</span>'
+        box = "background:#f4f6f8;border:1px solid #d5dbe1"
+    elif not moved:
+        tag = ('<span style="display:inline-block;background:#1c7a38;color:#fff;font-weight:800;border-radius:6px;'
+               'padding:2px 8px;font-size:13px">枠なり</span>')
+        box = "background:#eef8f1;border:1px solid #b7dfc3"
+    else:
+        tag = ('<span style="display:inline-block;background:#e67e00;color:#fff;font-weight:800;border-radius:6px;'
+               'padding:2px 8px;font-size:14px">⚠ 進入崩れ %d艇動いた</span>') % len(moved)
+        box = "background:#fff1dc;border:2px solid #e67e00"
+    return ('<div style="%s;border-radius:8px;padding:5px 8px;margin-top:5px;text-align:left">'
+            '<div style="margin-bottom:3px"><b style="font-size:13px;margin-right:6px">%s</b>%s</div>'
+            '<div style="white-space:nowrap">%s</div>%s</div>') % (
+        box, label, tag, chips, ('<div style="font-size:11px;margin-top:2px">%s</div>' % note) if note else "")
+
+
 def _lane_line(uv):
     """レースカードに出す進入の1行。uv_json の lane 情報から作る(買い/見送りに関係なく毎レース表示)。"""
     ln = (uv or {}).get("lane") or {}
@@ -1705,11 +1759,12 @@ def _lane_line(uv):
         return ('<div class="tsub" style="margin-top:4px">進入 —'
                 '<span style="color:#8a97a5">（この判定より前のデータのため記録なし）</span></div>')
     if not ln.get("known"):
-        return ('<div class="tsub" style="margin-top:4px">進入 <b>未取得</b>'
-                '<span style="color:#b8860b">（展示進入が出る前に判定＝枠なり前提の計算）</span></div>')
+        return ('<div style="margin-top:5px;font-size:13px;border:1px dashed #c9ced4;border-radius:8px;padding:4px 8px">'
+                '<b>進入</b> <b style="color:#8a6d1f">&#9203; 展示待ち</b>'
+                '<span style="color:#b8860b;font-size:11px">（展示進入が出る前に判定＝枠なり前提の計算）</span></div>')
     txt = ln.get("text") or ""
     if ln.get("wakunari"):
-        return ('<div class="tsub" style="margin-top:4px">進入 '
+        return _lane_vis(txt, "展示進入") or ('<div class="tsub" style="margin-top:4px">進入 '
                 '<b style="color:#1c7a38">%s</b> <span style="color:#1c7a38">枠なり</span></div>') % txt
     notes = []
     if ln.get("key_out"):
@@ -1723,6 +1778,9 @@ def _lane_line(uv):
                      '（過去ROI約50%%）</span>' % P)
     if not notes:
         notes.append('<span style="color:#5c6b7a">キー・本命は枠番どおり</span>')
+    _v = _lane_vis(txt, "展示進入", note="／".join(notes))
+    if _v:
+        return _v
     return ('<div class="tsub" style="margin-top:4px">進入 <b style="color:#b8860b">%s</b> '
             '<span style="color:#b8860b">枠なり崩れ</span>　%s</div>') % (txt, "／".join(notes))
 
@@ -1882,7 +1940,7 @@ def _lane_real_line(uv):
     P = (uv or {}).get("honmei")
     if not lr.get("changed"):
         return ('<div class="tsub" style="margin-top:2px">本番進入 <b>%s</b> '
-                '<span style="color:#8a97a5">＝展示どおり</span></div>') % lr.get("text")
+                '<span style="color:#8a97a5">＝展示どおり</span></div>') % lr.get("text")   # 変化なしは小さいまま
     notes = []
     if lr.get("key_out"):
         notes.append('<span style="color:#b23b3b">キー%s号艇が外へ</span>' % X)
@@ -1891,6 +1949,10 @@ def _lane_real_line(uv):
     if lr.get("honmei_moved"):
         notes.append('<span style="color:#b23b3b">本命%s号艇が動いた</span>' % P)
     tail = ("　" + "／".join(notes)) if notes else ""
+    _v = _lane_vis(lr.get("text"), "本番進入", kind="real_changed",
+                   note="判定後に変わったので事前には防げない型（全体の約12%）" + tail)
+    if _v:
+        return _v
     return ('<div class="tsub" style="margin-top:2px">本番進入 <b style="color:#b23b3b">%s</b> '
             '<span style="color:#b23b3b">＝展示から変化（判定後に変わったので事前には防げない型・全体の約12%%）</span>'
             '%s</div>') % (lr.get("text"), tail)
@@ -7212,7 +7274,9 @@ def _i_lane_html(ln, lr=None, settled=False):
     I案ブロックの展示セルの下に出す進入2行。カードの _lane_line/_lane_real_line と同じ言い方・色。
     ln = 展示進入 {"text","wakunari"}（未公開なら None）／lr = 本番進入(uv_json の lane_real)。"""
     out = ""
-    if ln and ln.get("text"):
+    if ln and ln.get("text") and _lane_order(ln.get("text")):
+        out += _lane_vis(ln["text"], "展示進入")
+    elif ln and ln.get("text"):
         if ln.get("wakunari"):
             out += ('<div style="font-size:11px;margin-top:2px">進入 <b style="color:#1c7a38">%s</b> '
                     '<span style="color:#1c7a38">枠なり</span></div>') % ln["text"]
@@ -7220,12 +7284,14 @@ def _i_lane_html(ln, lr=None, settled=False):
             out += ('<div style="font-size:11px;margin-top:2px">進入 <b style="color:#b8860b">%s</b> '
                     '<span style="color:#b8860b">枠なり崩れ</span></div>') % ln["text"]
     else:
-        out += '<div style="font-size:11px;margin-top:2px;color:#8a97a5">進入 展示待ち</div>'
+        out += '<div style="font-size:12px;margin-top:3px;color:#8a6d1f;font-weight:700">進入 &#9203; 展示待ち</div>'
     if lr and lr.get("known"):
         chg = lr.get("changed")
         if chg is None and ln and ln.get("text"):
             chg = (lr.get("text") != ln.get("text"))
-        if chg:
+        if chg and _lane_order(lr.get("text")):
+            out += _lane_vis(lr.get("text"), "本番進入", kind="real_changed")
+        elif chg:
             out += ('<div style="font-size:11px">本番進入 <b style="color:#b23b3b">%s</b> '
                     '<span style="color:#b23b3b">＝展示から変化</span></div>') % lr.get("text")
         else:
