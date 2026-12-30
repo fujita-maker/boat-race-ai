@@ -159,9 +159,10 @@ def _bj_get(url, *a, **kw):
         if _c and _now - _c[0] < _bj_ttl(m.group(1)):
             _BJ_STAT["hit"] += 1
             return _c[1]
-        if len(_BJ_CACHE) > 3000:
-            for _k in [k for k, v in _BJ_CACHE.items() if _now - v[0] > 120]:
-                _BJ_CACHE.pop(_k, None)
+        # v286: 使い回しの期限（最長60秒）が過ぎたページはすぐ捨てる。
+        #   今までは3000件たまるまで捨てず、レース時間中に公式ページのHTML（1枚 約40KB）が残り続けていた。
+        for _k in [k for k, v in _BJ_CACHE.items() if _now - v[0] >= _bj_ttl(k)]:
+            _BJ_CACHE.pop(_k, None)
     kw = dict(kw)
     kw["params"] = {"p": m.group(1), "key": _BJ_RELAY_KEY}
     # v230b(2026-11-21): 公式の直前情報・結果は timeout=(接続6秒, 読み25秒) のタプルで呼ぶため、
@@ -6378,6 +6379,8 @@ def fetch_openapi_raw(hd):
     except Exception as e:
         print("[openapi-raw]", type(e).__name__, flush=True)
     _raw_cache[hd] = (now_, data)
+    for _k in sorted(_raw_cache, key=lambda k: _raw_cache[k][0])[:-1]:   # v286: 日付が変わっても前の日を持ち続けない
+        _raw_cache.pop(_k, None)
     return data
 
 
@@ -6941,6 +6944,7 @@ def _setsu(hd, jcd, rno):
         if ent is None or (ent[0] is None and time.time() - ent[1] > 600):
             try:
                 ent = (_setsu_parse(fetch_openapi(d)), time.time())
+                _cache.pop(d, None)   # v286: 要る所だけ _SETSU_DAY に残し、過去日の元データ（1日10MB超）は手放す
             except Exception:
                 ent = (None, time.time())
             _SETSU_DAY[d] = ent
@@ -8962,13 +8966,16 @@ def _final_page_build():
         def __iter__(self):
             return ((r, _uvj(r)) for r in self.rs)
 
+    class _UvPacked(list):   # v286: 必要な項目だけを圧縮して持ち、使うときに1行ずつ開く（開いたまま持つと約65MB増えていた）
+        def __iter__(self):
+            return ((r, json.loads(_zlib.decompress(z))) for r, z in list.__iter__(self))
+
     def _uv_slim(keys):
-        out = []
+        out = _UvPacked()
         for r in rows:
-            u = _uvj(r)
-            s_ = {k: u[k] for k in keys if k in u} if isinstance(u, dict) else {}
-            if s_:
-                out.append((r, s_))
+            z = _uv_part(r, keys)
+            if z:
+                out.append((r, z))
         return out
 
     def _droi_stats():
@@ -9481,7 +9488,7 @@ def _final_page_build():
             buy = bset = hits = skips = 0; stake = ret = 0.0
             for r in rs:
                 try:
-                    u = json.loads(r.get("uv_json") or "{}")
+                    z = _uv_part(r, ("midev",)); u = json.loads(_zlib.decompress(z)) if z else {}   # v286
                 except Exception:
                     continue
                 mv = (u or {}).get("midev") or {}
@@ -9496,25 +9503,24 @@ def _final_page_build():
                     hits += 1 if r_ > 0 else 0
             return {"buy": buy, "hits": hits, "bset": bset, "stake": stake,
                     "ret": ret, "skip": skips, "roi": (ret / stake * 100) if stake else 0}
-        buys = []; skips = 0
+        n_buy = n_set = hits = skips = 0; stake = ret = 0   # v286: 1行ずつ足して捨てる（全件を持たない）。数字は同じ
         for r in rs:
             try:
-                u = json.loads(r.get("uv_json") or "{}")
+                z = _uv_part(r, ("midev",)); u = json.loads(_zlib.decompress(z)) if z else {}   # v286
             except Exception:
                 continue
             mv = (u or {}).get("midev") or {}
             if mv.get("picks"):
                 if live_only and not mv.get("live"):
                     continue
-                buys.append((r, mv))
+                n_buy += 1
+                if r.get("status") == "settled" and str(mv.get("hit", "")) != "":
+                    n_set += 1
+                    hits += 1 if str(mv.get("hit")) == "1" else 0
+                    stake += fnum(mv.get("total")); ret += fnum(mv.get("ret"))
             elif mv:
                 skips += 1
-        bset = [(r, mv) for r, mv in buys
-                if r.get("status") == "settled" and str(mv.get("hit", "")) != ""]
-        hits = sum(1 for _, mv in bset if str(mv.get("hit")) == "1")
-        stake = sum(fnum(mv.get("total")) for _, mv in bset)
-        ret = sum(fnum(mv.get("ret")) for _, mv in bset)
-        return {"buy": len(buys), "hits": hits, "bset": len(bset), "stake": stake,
+        return {"buy": n_buy, "hits": hits, "bset": n_set, "stake": stake,
                 "ret": ret, "skip": skips, "roi": (ret / stake * 100) if stake else 0}
     uv_midev = _midev_stats(today, live_only=True)
     uv_midev_all = _midev_stats(today)
@@ -10051,7 +10057,7 @@ def _final_page_build():
         try:
             uv_all = _uv_slim(("form", "form2", "fplan", "fplan2", "droi", "droi2"))   # v204
             since = min((r.get("date") for r, u in uv_all if (u or {}).get("form2") is not None), default=None)
-            uv_since = [(r, u) for r, u in uv_all if since and r.get("date") >= since]
+            uv_since = _UvPacked((r, z) for r, z in list.__iter__(uv_all) if since and r.get("date") >= since)   # v286: 圧縮のまま絞る
             def cum(key):
                 s_ = _v2_stats(key, uv_since)
                 return ("通算 %d件・的中%d・投資%s円・払戻%s円・回収率%.1f%%"
@@ -13879,45 +13885,149 @@ def _tri_read_csv(path):
 import zlib as _zlib
 
 
-class _TriRow(dict):
-    """過去ぶん台帳の1行。uv_json は圧縮して持ち、読まれたときだけ戻す。"""
-    __slots__ = ("_uvz",)
+# ============ v286(2026-12-30 藤田「サーバーがすぐ落ちる　なんで？」→「Bで」＝プランは上げずアプリを直す) ============
+#   512MBを超えて何度も落ち、12/30 16:14 に Render が自動停止した。買い目・判定・金額・精算・通知・成績の数字は変えない。
+#   ① 公式ページの使い回し(_BJ_CACHE)は期限が切れたらすぐ捨てる（今までは3000件まで残していた）。
+#   ② 過去ぶん台帳の uv_json(全体の95%)はメモリに置かず、作業用ファイルに圧縮して置き、読まれた行だけ戻す。
+#      台帳(CSV)そのものは今までどおり。作業用ファイルは起動のたびに作り直す（消えても困らない）。
+#   ③ v224 の読み替えは、画面を作るたびではなく台帳を読み込んだときに1回だけ行う（結果は同じ）。
+#   ④ 集計の途中で全件を開いたまま持たない（_midev_stats・_uv_slim）。過去日の openapi の元データを持ち続けない。
+class _UvBlob:
+    """圧縮した uv_json を並べた作業用ファイル。開いた直後に名前を消すので、使い終われば自動で消える。"""
+    __slots__ = ("f", "n", "memo", "lk", "mem")
 
-    def _uv(self):
-        z = getattr(self, "_uvz", None)
-        return _zlib.decompress(z).decode("utf-8") if z else ""
+    def __init__(self):
+        import tempfile as _tf, shutil as _sh
+        d = None
+        try:   # 永続ディスクに余裕があればそこへ、無ければ /tmp へ
+            if os.path.isdir(_TRI_DIR) and _sh.disk_usage(_TRI_DIR).free > 300 * 1024 * 1024:
+                d = _TRI_DIR
+        except Exception:
+            d = None
+        self.f = _tf.TemporaryFile(prefix="uvblob_", dir=d)
+        self.n = 0
+        self.lk = threading.Lock()
+        self.mem = {}    # 書けなかったとき（ディスク不足）だけ、その分をメモリに持つ
+        self.memo = {}   # 項目の組 -> {行の位置: 取り出した分の場所}。過去ぶんは変わらないので1回だけ取り出す
+
+    def add(self, z):
+        """圧縮済みの bytes を足し、場所（位置と長さを1つの整数にしたもの）を返す。"""
+        with self.lk:
+            o = self.n; self.n += len(z)
+            try:
+                if os.pwrite(self.f.fileno(), z, o) != len(z):
+                    raise OSError("short write")
+            except OSError as e:
+                if not self.mem:
+                    print("[v286] 作業用ファイルに書けないためメモリに持ちます: %r" % (e,), flush=True)
+                self.mem[o] = z
+        return (o << 24) | len(z)
+
+    def get(self, p):
+        o = p >> 24
+        if o in self.mem:
+            return self.mem[o]
+        return os.pread(self.f.fileno(), p & 0xFFFFFF, o)
+
+    def read(self, p):
+        return _zlib.decompress(self.get(p)).decode("utf-8")
+
+
+class _TriRow:
+    """過去ぶん台帳の1行（dict と同じ読み方ができる）。uv_json はファイルに置き、読まれたときだけ戻す。
+    列の名前は全行で共有し、値だけを持つ。書き換えた項目は _d に持つ（元の行・ファイルは変わらない）。"""
+    __slots__ = ("_ix", "_v", "_b", "_p", "_pn", "_d")
+
+    def __init__(self, ix, v, blob, p, pn=None, d=None):
+        self._ix, self._v, self._b, self._p, self._pn, self._d = ix, v, blob, p, pn, d
 
     def __getitem__(self, k):
-        if k == "uv_json" and not dict.__contains__(self, k):
-            return self._uv()
-        return dict.__getitem__(self, k)
+        d = self._d
+        if d is not None and k in d:
+            return d[k]
+        if k == "uv_json":
+            p = self._p if self._pn is None else self._pn
+            if p is None:
+                raise KeyError(k)
+            return self._b.read(p)
+        return self._v[self._ix[k]]
 
-    def get(self, k, d=None):
-        if k == "uv_json" and not dict.__contains__(self, k):
-            return self._uv() if getattr(self, "_uvz", None) is not None else d
-        return dict.get(self, k, d)
+    def get(self, k, default=None):
+        try:
+            return self[k]
+        except KeyError:
+            return default
 
     def __contains__(self, k):
-        if k == "uv_json":
-            return dict.__contains__(self, k) or getattr(self, "_uvz", None) is not None
-        return dict.__contains__(self, k)
+        return (self._d is not None and k in self._d) or (self._p is not None if k == "uv_json" else k in self._ix)
+
+    def __setitem__(self, k, v):
+        if self._d is None:
+            self._d = {}
+        self._d[k] = v
+
+    def keys(self):
+        ks = list(self._ix) + (["uv_json"] if self._p is not None else [])
+        return ks + [k for k in (self._d or {}) if k not in ks]
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def __len__(self):
+        return len(self.keys())
+
+    def items(self):
+        return [(k, self[k]) for k in self.keys()]
+
+    def values(self):
+        return [self[k] for k in self.keys()]
 
     def copy(self):
-        c = _TriRow(self)
-        c._uvz = getattr(self, "_uvz", None)
-        return c
+        return _TriRow(self._ix, self._v, self._b, self._p, self._pn, dict(self._d) if self._d else None)
+
+    def raw(self):
+        """v224 の読み替えをする前の行（台帳の書き出し用）。"""
+        return _TriRow(self._ix, self._v, self._b, self._p, None, dict(self._d) if self._d else None)
+
+
+def _uv_part(r, keys):
+    """uv_json から必要な項目だけを圧縮JSONで返す（どれも無ければ None）。過去ぶんの行は1回取り出したら使い回す。"""
+    memo = mk = None
+    if isinstance(r, _TriRow) and r._d is None and r._p is not None:
+        memo = r._b.memo.setdefault(keys, {}); mk = r._p if r._pn is None else r._pn
+        if mk in memo:
+            return r._b.get(memo[mk]) if memo[mk] else None
+    try:
+        u = json.loads(r.get("uv_json") or "{}")
+    except Exception:
+        u = {}
+    s_ = {k: u[k] for k in keys if k in u} if isinstance(u, dict) else {}
+    z = _zlib.compress(json.dumps(s_, ensure_ascii=False).encode("utf-8"), 1) if s_ else None
+    if memo is not None:
+        memo[mk] = r._b.add(z) if z else 0
+    return z
 
 
 def _tri_read_archive(path):
     out = []
     try:
         if os.path.exists(path):
+            blob = _UvBlob(); ix = None; same = {}
             with open(path, newline="", encoding="utf-8") as f:
                 for r in _csv.DictReader(f):
                     uv = r.pop("uv_json", None)
-                    row = _TriRow(r)
-                    row._uvz = _zlib.compress(uv.encode("utf-8"), 1) if uv is not None else None
-                    out.append(row)
+                    if ix is None:
+                        ix = {k: i for i, k in enumerate(r)}
+                    v = tuple(same.setdefault(x, x) if x is None or (isinstance(x, str) and len(x) <= 12) else x
+                              for x in (r.get(k) for k in ix))   # 同じ短い文字は1つを共有
+                    p = blob.add(_zlib.compress(uv.encode("utf-8"), 6)) if uv is not None else None
+                    pn = None
+                    if uv:
+                        one = {"date": r.get("date"), "uv_json": uv}
+                        _v224_norm_rows([one])
+                        if one["uv_json"] is not uv:
+                            pn = blob.add(_zlib.compress(one["uv_json"].encode("utf-8"), 6))
+                    out.append(_TriRow(ix, v, blob, p, pn))
     except Exception as e:
         print("[tri-ledger] 読み込み失敗", path, e, flush=True)
     return out
@@ -14024,9 +14134,11 @@ def tri_load_ledger(norm=True):
         k = (r.get("date"), r.get("jcd"), r.get("rno"))
         if k not in keys:
             old[k] = r
-    rows = [r.copy() for r in old.values()] + recent   # v197: 圧縮した uv_json ごとコピー
+    if norm:
+        _v224_norm_rows(recent)   # v286: 過去ぶんは読み込み時に1回だけ読み替え済み
+    rows = [(r.copy() if norm else r.raw()) for r in old.values()] + recent
     rows.sort(key=lambda r: r.get("ts") or "")   # 今までどおりの時刻順(未精算の古い行も元の位置に戻る)
-    return _v224_norm_rows(rows) if norm else rows
+    return rows
 
 
 def _tri_is_old(r, cutoff):
